@@ -6,6 +6,7 @@ import EditorHeader from "./EditorHeader";
 import Sidebar from "./Sidebar";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
+import { IconAlert, IconInfo } from "@/components/icons";
 
 export default function Editor() {
   const initialize = useEditorStore((s) => s.initialize);
@@ -68,12 +69,15 @@ export default function Editor() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[var(--bg)] text-white select-none">
+    <div className="h-screen w-screen flex flex-col bg-bg text-ink select-none">
       {!browserSupported && (
-        <div className="bg-[#3b2a10] text-[#ffd60a] text-xs px-4 py-2 text-center">
-          This browser does not support WebCodecs (VideoDecoder / VideoEncoder).
-          Import, preview and export may be unavailable — please use a recent
-          version of Chrome, Edge or Safari.
+        <div className="flex items-center justify-center gap-2 border-b border-warn-line bg-warn-soft px-4 py-2 text-2xs leading-relaxed text-warn">
+          <IconAlert size={14} className="shrink-0" />
+          <span>
+            This browser does not support WebCodecs (VideoDecoder / VideoEncoder).
+            Import, preview and export may be unavailable — please use a recent
+            version of Chrome, Edge or Safari.
+          </span>
         </div>
       )}
 
@@ -88,7 +92,11 @@ export default function Editor() {
       </div>
 
       {toastMessage && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-[#1C1C1F] border border-[var(--border)] rounded-lg px-4 py-2.5 text-sm shadow-xl">
+        <div
+          role="status"
+          className="fixed bottom-7 left-1/2 z-50 flex items-center gap-2.5 rounded-lg border border-line bg-surface-3 px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur animate-rise"
+        >
+          <IconInfo size={15} className="text-accent shrink-0" />
           {toastMessage}
         </div>
       )}

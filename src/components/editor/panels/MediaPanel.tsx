@@ -1,8 +1,27 @@
 "use client";
 
-import { useRef } from "react";
-import { useEditorStore, getFileForAsset, playbackController } from "@/lib/stores/editorStore";
+import { useRef, useState } from "react";
+import {
+  useEditorStore,
+  getFileForAsset,
+  playbackController,
+} from "@/lib/stores/editorStore";
 import { formatTimecode } from "@/lib/editor/model/defaults";
+import {
+  Button,
+  EmptyState,
+  IconButton,
+  PanelHeader,
+  SectionLabel,
+  cx,
+} from "@/components/ui";
+import {
+  IconFilm,
+  IconMusic,
+  IconPlus,
+  IconTrash,
+  IconUpload,
+} from "@/components/icons";
 
 export default function MediaPanel() {
   const project = useEditorStore((s) => s.project);
@@ -11,37 +30,62 @@ export default function MediaPanel() {
   const removeAsset = useEditorStore((s) => s.removeAsset);
   const filmstrips = useEditorStore((s) => s.filmstrips);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
 
   const videos = project.mediaAssets.filter((a) => a.type === "video");
   const audios = project.mediaAssets.filter((a) => a.type === "audio");
 
+  const receive = async (files: FileList | null) => {
+    setDragging(false);
+    if (files?.length) await importFiles(files);
+  };
+
   return (
     <div
-      className="space-y-5"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={async (e) => {
+      className="space-y-6"
+      onDragOver={(e) => {
         e.preventDefault();
-        if (e.dataTransfer.files.length) await importFiles(e.dataTransfer.files);
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        void receive(e.dataTransfer.files);
       }}
     >
-      <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-        Media
-      </h2>
+      <PanelHeader
+        icon={<IconFilm size={15} />}
+        title="Media"
+        description="Everything you import lives here. Drop files anywhere in this panel."
+      />
 
+      {/* Dropzone */}
       <button
         onClick={() => fileInputRef.current?.click()}
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={async (e) => {
-          e.preventDefault();
-          if (e.dataTransfer.files.length) await importFiles(e.dataTransfer.files);
-        }}
-        className="w-full border border-dashed border-[var(--border)] rounded-xl px-4 py-6 text-sm text-[var(--text-dim)] hover:text-white hover:border-[var(--accent)] transition-colors"
+        className={cx(
+          "group relative w-full overflow-hidden rounded-lg border border-dashed px-4 py-7",
+          "transition-all duration-200 ease-out",
+          dragging
+            ? "border-accent bg-accent-soft"
+            : "border-line bg-surface-2 hover:border-line-strong hover:bg-surface-3",
+        )}
       >
-        <div className="text-2xl mb-2">＋</div>
-        <span className="font-medium">Import Media</span>
-        <p className="text-[11px] mt-1.5 opacity-70">
-          Drop video or audio here · MP4 · WebM
-        </p>
+        <span
+          className={cx(
+            "mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-md border transition-all duration-200",
+            dragging
+              ? "border-accent-line bg-accent text-accent-fg"
+              : "border-line bg-surface-3 text-ink-muted group-hover:text-ink",
+          )}
+        >
+          <IconUpload size={18} />
+        </span>
+        <span className="block text-[13px] font-medium text-ink">
+          {dragging ? "Drop to import" : "Import media"}
+        </span>
+        <span className="mt-1 block text-2xs text-ink-faint">
+          Video or audio · MP4 · WebM · MOV
+        </span>
       </button>
       <input
         ref={fileInputRef}
@@ -50,125 +94,168 @@ export default function MediaPanel() {
         multiple
         hidden
         onChange={async (e) => {
-          if (e.target.files?.length) await importFiles(e.target.files);
+          await receive(e.target.files);
           e.target.value = "";
         }}
       />
 
-      <MediaSection title="Videos" emptyText="No videos imported yet." count={videos.length}>
-        {videos.map((asset) => {
-          const thumb = filmstrips[asset.id]?.[0];
-          return (
-            <div
-              key={asset.id}
-              className="group bg-[var(--panel-2)] border border-[var(--border)] rounded-xl overflow-hidden hover:border-white/20 transition-colors"
-            >
-              <div className="aspect-video bg-black relative flex items-center justify-center">
-                {thumb ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={thumb} alt="" className="w-full h-full object-cover opacity-90" />
-                ) : (
-                  <span className="text-[var(--text-dim)] text-xs">Loading…</span>
-                )}
-                <span className="absolute bottom-1.5 right-1.5 text-[10px] font-mono bg-black/70 rounded px-1.5 py-0.5">
-                  {formatTimecode(asset.metadata.durationUs)}
-                </span>
-              </div>
-              <div className="p-2.5">
-                <p className="text-xs font-medium truncate">{asset.name}</p>
-                <p className="text-[10px] text-[var(--text-dim)] mt-0.5">
-                  {asset.metadata.width}×{asset.metadata.height} ·{" "}
-                  {(asset.metadata.codec ?? "?").toUpperCase()}
-                  {asset.metadata.fps ? ` · ${Math.round(asset.metadata.fps)}fps` : ""}
-                  {getFileForAsset(asset.id)
-                    ? ` · ${(asset.sizeBytes / 1_000_000).toFixed(1)} MB`
-                    : ""}
-                </p>
-                <div className="flex gap-1.5 mt-2">
-                  <button
-                    onClick={() => {
-                      addAssetToTimeline(asset.id);
-                      playbackController.pause();
-                    }}
-                    className="flex-1 btn-accent text-[11px] font-semibold rounded-md py-1.5"
-                  >
-                    Add to timeline
-                  </button>
-                  <button
-                    onClick={() => removeAsset(asset.id)}
-                    title="Remove asset"
-                    className="px-2 rounded-md text-[var(--text-dim)] hover:text-[var(--danger)] hover:bg-white/5 text-xs"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </MediaSection>
+      {/* Videos */}
+      <section>
+        <SectionLabel
+          trailing={
+            videos.length > 0 ? (
+              <span className="font-mono text-2xs text-ink-faint tabular-nums">
+                {videos.length}
+              </span>
+            ) : undefined
+          }
+        >
+          Video
+        </SectionLabel>
 
-      <MediaSection title="Audio" emptyText="No audio imported yet." count={audios.length}>
-        {audios.map((asset) => (
-          <div
-            key={asset.id}
-            className="bg-[var(--panel-2)] border border-[var(--border)] rounded-xl p-2.5 hover:border-white/20 transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-black/40 flex items-center justify-center text-sm">
-                🎵
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium truncate">{asset.name}</p>
-                <p className="text-[10px] text-[var(--text-dim)]">
-                  {formatTimecode(asset.metadata.durationUs)}
-                </p>
-              </div>
-              <button
-                onClick={() => removeAsset(asset.id)}
-                title="Remove asset"
-                className="px-1.5 text-[var(--text-dim)] hover:text-[var(--danger)] text-xs"
-              >
-                ✕
-              </button>
-            </div>
-            <button
-              onClick={() => {
-                addAssetToTimeline(asset.id);
-                playbackController.pause();
-              }}
-              className="mt-2 w-full btn-accent text-[11px] font-semibold rounded-md py-1.5"
-            >
-              Add to timeline
-            </button>
+        {videos.length === 0 ? (
+          <EmptyState icon={<IconFilm size={22} />} title="No video yet" hint="Import a clip to start cutting." />
+        ) : (
+          <div className="space-y-2.5">
+            {videos.map((asset) => {
+              const thumb = filmstrips[asset.id]?.[0];
+              const file = getFileForAsset(asset.id);
+              return (
+                <article
+                  key={asset.id}
+                  className="group overflow-hidden rounded-lg border border-line bg-surface-2 transition-colors hover:border-line-strong"
+                >
+                  <div className="relative flex aspect-video items-center justify-center bg-sunken">
+                    {thumb ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={thumb}
+                        alt=""
+                        className="h-full w-full object-cover opacity-90 transition-opacity duration-200 group-hover:opacity-100"
+                        draggable={false}
+                      />
+                    ) : (
+                      <div className="h-full w-full shimmer" />
+                    )}
+
+                    <span className="absolute bottom-1.5 right-1.5 rounded-[5px] bg-black/75 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white backdrop-blur-sm">
+                      {formatTimecode(asset.metadata.durationUs, false)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 p-2.5">
+                    <p className="truncate text-xs font-medium text-ink" title={asset.name}>
+                      {asset.name}
+                    </p>
+
+                    <div className="flex flex-wrap gap-1">
+                      <Meta>
+                        {asset.metadata.width}×{asset.metadata.height}
+                      </Meta>
+                      <Meta>{(asset.metadata.codec ?? "?").toUpperCase()}</Meta>
+                      {asset.metadata.fps ? <Meta>{Math.round(asset.metadata.fps)} fps</Meta> : null}
+                      {file ? <Meta>{(asset.sizeBytes / 1_000_000).toFixed(1)} MB</Meta> : null}
+                    </div>
+
+                    <div className="flex gap-1.5">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        block
+                        icon={<IconPlus size={13} />}
+                        onClick={() => {
+                          addAssetToTimeline(asset.id);
+                          playbackController.pause();
+                        }}
+                      >
+                        Add to timeline
+                      </Button>
+                      <IconButton
+                        label="Remove from project"
+                        icon={<IconTrash size={14} />}
+                        size="sm"
+                        onClick={() => removeAsset(asset.id)}
+                        className="hover:text-danger"
+                        tooltipSide="top"
+                      />
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
-        ))}
-      </MediaSection>
+        )}
+      </section>
+
+      {/* Audio */}
+      <section>
+        <SectionLabel
+          trailing={
+            audios.length > 0 ? (
+              <span className="font-mono text-2xs text-ink-faint tabular-nums">
+                {audios.length}
+              </span>
+            ) : undefined
+          }
+        >
+          Audio
+        </SectionLabel>
+
+        {audios.length === 0 ? (
+          <EmptyState icon={<IconMusic size={22} />} title="No audio yet" hint="Music and voiceover land here." />
+        ) : (
+          <div className="space-y-2">
+            {audios.map((asset) => (
+              <div
+                key={asset.id}
+                className="group space-y-2 rounded-md border border-line bg-surface-2 p-2 transition-colors hover:border-line-strong"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-surface-3 text-track-audio">
+                    <IconMusic size={16} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-ink" title={asset.name}>
+                      {asset.name}
+                    </p>
+                    <p className="font-mono text-2xs text-ink-faint tabular-nums">
+                      {formatTimecode(asset.metadata.durationUs, false)}
+                    </p>
+                  </div>
+                  <IconButton
+                    label="Remove from project"
+                    icon={<IconTrash size={14} />}
+                    size="sm"
+                    onClick={() => removeAsset(asset.id)}
+                    className="opacity-0 transition-opacity hover:text-danger group-hover:opacity-100"
+                    tooltipSide="top"
+                  />
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  block
+                  icon={<IconPlus size={13} />}
+                  onClick={() => {
+                    addAssetToTimeline(asset.id);
+                    playbackController.pause();
+                  }}
+                >
+                  Add to timeline
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
 
-function MediaSection({
-  title,
-  emptyText,
-  count,
-  children,
-}: {
-  title: string;
-  emptyText: string;
-  count: number;
-  children: React.ReactNode;
-}) {
+function Meta({ children }: { children: React.ReactNode }) {
   return (
-    <div>
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)] mb-2">
-        {title}
-      </h3>
-      {count === 0 ? (
-        <p className="text-[11px] text-[var(--text-dim)]">{emptyText}</p>
-      ) : (
-        <div className="space-y-3">{children}</div>
-      )}
-    </div>
+    <span className="rounded-[5px] border border-line-subtle bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-faint">
+      {children}
+    </span>
   );
 }

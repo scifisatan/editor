@@ -1,0 +1,77 @@
+import type { TrackType } from "@/lib/editor/model/types";
+import {
+  IconCaptions,
+  IconFilm,
+  IconMegaphone,
+  IconMusic,
+  IconSpark,
+  IconType,
+} from "@/components/icons";
+
+/**
+ * Single source of truth for track identity — the gutter, the lanes and the
+ * clip chrome all read from here so a track's colour and height can never
+ * drift between them.
+ *
+ * Hues are deliberately clear of the cobalt accent: the accent means
+ * "interactive", track colour means "what kind of content this is".
+ */
+export interface TrackTheme {
+  label: string;
+  /** Accent hairline + gutter icon colour. */
+  color: string;
+  /** Lane fill behind clips. */
+  fill: string;
+  icon: React.ReactNode;
+}
+
+export const TRACK_THEME: Record<TrackType, TrackTheme> = {
+  video: {
+    label: "Video",
+    color: "var(--track-video)",
+    fill: "rgba(142, 163, 196, 0.14)",
+    icon: <IconFilm size={13} />,
+  },
+  caption: {
+    label: "Captions",
+    color: "var(--track-caption)",
+    fill: "rgba(169, 139, 255, 0.16)",
+    icon: <IconCaptions size={13} />,
+  },
+  hook: {
+    label: "Hook",
+    color: "var(--track-hook)",
+    fill: "rgba(255, 176, 32, 0.16)",
+    icon: <IconSpark size={13} />,
+  },
+  cta: {
+    label: "CTA",
+    color: "var(--track-cta)",
+    fill: "rgba(255, 92, 138, 0.16)",
+    icon: <IconMegaphone size={13} />,
+  },
+  text: {
+    label: "Text",
+    color: "var(--track-text)",
+    fill: "rgba(34, 199, 199, 0.16)",
+    icon: <IconType size={13} />,
+  },
+  audio: {
+    label: "Audio",
+    color: "var(--track-audio)",
+    fill: "rgba(55, 211, 153, 0.14)",
+    icon: <IconMusic size={13} />,
+  },
+};
+
+export const TRACK_HEIGHTS: Record<TrackType, number> = {
+  video: 56,
+  caption: 36,
+  hook: 32,
+  cta: 32,
+  text: 32,
+  audio: 42,
+};
+
+export const RULER_HEIGHT = 30;
+export const GUTTER_WIDTH = 128;

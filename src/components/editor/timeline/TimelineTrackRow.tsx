@@ -2,25 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
-import type { TimelineClip as ClipModel, TimelineTrack, TrackType } from "@/lib/editor/model/types";
+import type { TimelineClip as ClipModel, TimelineTrack } from "@/lib/editor/model/types";
+import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
+import { cx } from "@/components/ui";
 
-const TRACK_COLORS: Record<TrackType, { bg: string; border: string; label: string }> = {
-  video: { bg: "#1d2b4a", border: "#3e6bff", label: "VIDEO" },
-  caption: { bg: "#241f3a", border: "#7c6cff", label: "CAPTION" },
-  hook: { bg: "#33290f", border: "#ffe81a", label: "HOOK" },
-  cta: { bg: "#38141d", border: "#ff2d55", label: "CTA" },
-  text: { bg: "#1f2b26", border: "#30d158", label: "TEXT" },
-  audio: { bg: "#14291f", border: "#30d158", label: "AUDIO" },
-};
-
-export const TRACK_HEIGHTS: Record<TrackType, number> = {
-  video: 52,
-  caption: 36,
-  hook: 32,
-  cta: 32,
-  text: 32,
-  audio: 40,
-};
+export { TRACK_HEIGHTS };
 
 interface DragState {
   clipId: string;
@@ -56,7 +42,7 @@ export default function TimelineTrackRow({
   const dragRef = useRef<DragState | null>(null);
 
   const height = TRACK_HEIGHTS[track.type];
-  const colors = TRACK_COLORS[track.type];
+  const theme = TRACK_THEME[track.type];
 
   // Snap candidates: playhead + all other clip edges.
   const snapPoints = (() => {
@@ -163,17 +149,16 @@ export default function TimelineTrackRow({
 
   return (
     <div
-      className="relative border-b border-[var(--border)]"
+      className="relative border-b border-line-subtle"
       style={{ height }}
       onPointerDown={() => onSelectClip(null)}
     >
-      {/* Row label */}
-      <span
-        className="absolute left-2 top-1 z-10 text-[9px] font-bold tracking-wider pointer-events-none"
-        style={{ color: colors.border }}
-      >
-        {colors.label}
-      </span>
+      {/* Lane bed — a faint stripe so empty tracks still read as targets. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 inset-y-[3px] rounded-[3px]"
+        style={{ background: "rgba(255,255,255,0.014)" }}
+      />
 
       {/* Clips */}
       {track.clips.map((clip) => {
@@ -186,19 +171,24 @@ export default function TimelineTrackRow({
         const width = Math.max(6, durUs * pxPerUs);
         const selected = selectedClipId === clip.id;
         const thumbs = clip.assetId ? filmstrips[clip.assetId] : undefined;
+        const label = clip.caption?.text ?? clip.overlay?.text ?? "";
 
         return (
           <div
             key={clip.id}
-            className={`absolute top-1 bottom-1 rounded-md overflow-hidden group ${
-              selected ? "ring-2 ring-white/80 z-[5]" : ""
-            }`}
+            className={cx(
+              "group absolute top-[3px] bottom-[3px] overflow-hidden rounded-[5px]",
+              "transition-shadow duration-150",
+              selected ? "z-[5]" : "",
+            )}
             style={{
               left,
               width,
-              background: colors.bg,
-              borderTop: `2px solid ${colors.border}`,
-              opacity: isDraggingThis ? 0.85 : 1,
+              background: theme.fill,
+              boxShadow: selected
+                ? `inset 0 0 0 1.5px ${theme.color}, 0 0 0 1px var(--bg), 0 4px 14px -4px rgba(0,0,0,0.8)`
+                : `inset 0 0 0 1px rgba(255,255,255,0.07)`,
+              opacity: isDraggingThis ? 0.9 : 1,
               cursor: "grab",
             }}
             onPointerDown={(e) => {
@@ -207,16 +197,23 @@ export default function TimelineTrackRow({
               beginDrag(e, clip, "move");
             }}
           >
+            {/* Track-colour cap along the top edge */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{ background: theme.color, opacity: selected ? 1 : 0.75 }}
+            />
+
             {/* Video filmstrip */}
             {track.type === "video" && thumbs && thumbs.length > 0 ? (
-              <div className="absolute inset-0 flex opacity-80 pointer-events-none">
+              <div className="pointer-events-none absolute inset-0 top-[2px] flex opacity-85">
                 {Array.from({ length: Math.ceil(width / 64) }).map((_, i) => (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     key={i}
                     src={thumbs[i % thumbs.length]}
                     alt=""
-                    className="h-full object-cover shrink-0"
+                    className="h-full shrink-0 object-cover"
                     style={{ width: 64 }}
                     draggable={false}
                   />
@@ -226,28 +223,49 @@ export default function TimelineTrackRow({
 
             {/* Audio waveform */}
             {track.type === "audio" && clip.assetId && waveforms[clip.assetId] ? (
-              <WaveformBlock peaks={waveforms[clip.assetId]} width={width} height={height} color="#30d15888" />
+              <WaveformBlock
+                peaks={waveforms[clip.assetId]}
+                width={width}
+                height={height - 6}
+                color="rgba(55, 211, 153, 0.6)"
+              />
             ) : null}
 
             {/* Label */}
-            <div className="absolute inset-x-1 bottom-0.5 truncate text-[9px] font-medium leading-tight text-white/95 pointer-events-none drop-shadow">
-              {clip.caption?.text ?? clip.overlay?.text ?? ""}
-            </div>
+            {label && (
+              <div className="pointer-events-none absolute inset-x-1.5 bottom-[3px] truncate text-[10px] font-medium leading-tight text-white/95 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
+                {label}
+              </div>
+            )}
 
             {/* Trim handles */}
-            <>
-              <div
-                className="absolute left-0 top-0 bottom-0 w-2 cursor-w-resize opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity"
-                onPointerDown={(e) => beginDrag(e, clip, "trim-start")}
-              />
-              <div
-                className="absolute right-0 top-0 bottom-0 w-2 cursor-e-resize opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity"
-                onPointerDown={(e) => beginDrag(e, clip, "trim-end")}
-              />
-            </>
+            <TrimHandle side="start" onPointerDown={(e) => beginDrag(e, clip, "trim-start")} />
+            <TrimHandle side="end" onPointerDown={(e) => beginDrag(e, clip, "trim-end")} />
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** Edge grip revealed on hover — the bar is the affordance, not the cursor. */
+function TrimHandle({
+  side,
+  onPointerDown,
+}: {
+  side: "start" | "end";
+  onPointerDown: (e: React.PointerEvent) => void;
+}) {
+  return (
+    <div
+      onPointerDown={onPointerDown}
+      className={cx(
+        "absolute inset-y-0 flex w-2.5 items-center justify-center opacity-0 transition-opacity duration-150",
+        "bg-black/45 group-hover:opacity-100",
+        side === "start" ? "left-0 cursor-w-resize" : "right-0 cursor-e-resize",
+      )}
+    >
+      <span className="h-3.5 w-px rounded-full bg-white/70" />
     </div>
   );
 }
@@ -280,9 +298,18 @@ function WaveformBlock({
       const bin = Math.min(peaks.length - 1, Math.floor((x / width) * peaks.length));
       const v = peaks[bin] || 0;
       const bh = Math.max(2, v * (height - 8));
-      ctx.fillRect(x, (height - bh) / 2, barW, bh);
+      // Rounded caps keep the waveform from looking like a barcode; older
+      // engines without roundRect fall back to plain bars.
+      const y = (height - bh) / 2;
+      if (typeof ctx.roundRect === "function") {
+        ctx.beginPath();
+        ctx.roundRect(x, y, barW, bh, 1);
+        ctx.fill();
+      } else {
+        ctx.fillRect(x, y, barW, bh);
+      }
     }
   }, [peaks, width, height, color]);
 
-  return <canvas ref={canvasRef} className="absolute inset-y-0 left-0 pointer-events-none" />;
+  return <canvas ref={canvasRef} className="pointer-events-none absolute inset-y-0 left-0" />;
 }

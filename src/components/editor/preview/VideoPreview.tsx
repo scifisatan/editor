@@ -1,11 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { EditorProject } from "@/lib/editor/model/types";
 import { MediaEngine } from "@/lib/media/MediaEngine";
 import { renderProject } from "@/lib/render/Compositor";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { IconButton, Tooltip, cx } from "@/components/ui";
+import {
+  IconPause,
+  IconPlay,
+  IconRestart,
+  IconStepBack,
+  IconStepForward,
+} from "@/components/icons";
 
 /**
  * Preview surface. Renders through the shared Compositor so preview and
@@ -16,9 +24,40 @@ import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
  */
 export default function VideoPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [frame, setFrame] = useState({ width: 0, height: 0 });
   const project = useEditorStore((s) => s.project);
   const playhead = useEditorStore((s) => s.playheadUs);
   const isPlaying = useEditorStore((s) => s.isPlaying);
+
+  // Measure the available area and size the stage to fit inside it.
+  //
+  // Pure CSS cannot express "contain, but the box itself matches the media" —
+  // an aspect-ratio box with width:100% overflows vertically for square and
+  // landscape canvases, which pushed the transport off screen. Measuring is
+  // exact for every ratio and costs one ResizeObserver.
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setFrame({ width, height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const stage = useMemo(() => {
+    const ratio = project.canvas.width / project.canvas.height;
+    if (!frame.width || !frame.height) return null;
+    let width = frame.width;
+    let height = width / ratio;
+    if (height > frame.height) {
+      height = frame.height;
+      width = height * ratio;
+    }
+    return { width: Math.floor(width), height: Math.floor(height) };
+  }, [frame.width, frame.height, project.canvas.width, project.canvas.height]);
 
   // Canvas backing resolution follows project canvas.
   useEffect(() => {
@@ -80,64 +119,97 @@ export default function VideoPreview() {
   const durationUs = projectDurationUs(project);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col items-center justify-center checkerboard p-4 gap-3">
-      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center">
+    <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-5">
+      {/* Stage */}
+      <div
+        ref={frameRef}
+        className="relative flex min-h-0 w-full flex-1 items-center justify-center"
+      >
         <div
-          className="relative max-w-full max-h-full shadow-2xl rounded-lg overflow-hidden border border-[var(--border)] bg-black"
-          style={{
-            aspectRatio: `${project.canvas.width} / ${project.canvas.height}`,
-            width:
-              project.canvas.width >= project.canvas.height ? "100%" : "auto",
-            height:
-              project.canvas.height > project.canvas.width ? "100%" : "auto",
-          }}
+          className="group/stage relative overflow-hidden rounded-lg bg-black shadow-e3 ring-1 ring-inset ring-line"
+          style={
+            stage
+              ? { width: stage.width, height: stage.height }
+              : // Before the first measurement, stay invisible rather than
+                // flashing at the wrong size.
+                { width: 0, height: 0, opacity: 0 }
+          }
         >
           <canvas
             ref={canvasRef}
             width={project.canvas.width}
             height={project.canvas.height}
             onClick={togglePlay}
-            className="w-full h-full block cursor-pointer"
+            className="block h-full w-full cursor-pointer"
           />
+
+          {/* Click-to-play affordance — only while paused. */}
+          {!isPlaying && (
+            <button
+              onClick={togglePlay}
+              aria-label="Play"
+              className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/stage:opacity-100"
+            >
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 pl-0.5 text-white backdrop-blur-sm ring-1 ring-white/20">
+                <IconPlay size={22} />
+              </span>
+            </button>
+          )}
+
+          {/* Resolution badge */}
+          <span className="pointer-events-none absolute left-2 top-2 rounded-[5px] bg-black/55 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white/80 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover/stage:opacity-100">
+            {project.canvas.width}×{project.canvas.height}
+          </span>
         </div>
       </div>
 
       {/* Transport */}
-      <div className="flex items-center gap-2 shrink-0">
-        <TransportButton label="⏮" title="Restart" onClick={() => playbackController.restart()} />
-        <TransportButton label="◀|" title="Previous frame" onClick={() => playbackController.stepFrames(-1)} />
-        <button
-          onClick={togglePlay}
-          className="btn-accent w-10 h-10 rounded-full text-base flex items-center justify-center"
-          title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-        >
-          {isPlaying ? "❚❚" : "▶"}
-        </button>
-        <TransportButton label="|▶" title="Next frame" onClick={() => playbackController.stepFrames(1)} />
-        <span className="ml-2 text-xs font-mono text-[var(--text-dim)]">
-          {(playhead / 1e6).toFixed(2)} / {(durationUs / 1e6).toFixed(2)}s
+      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface-1 p-1 shadow-e2 edge-light">
+        <IconButton
+          label="Restart"
+          icon={<IconRestart size={15} />}
+          size="sm"
+          tooltipSide="top"
+          onClick={() => playbackController.restart()}
+        />
+        <IconButton
+          label="Previous frame  ←"
+          icon={<IconStepBack size={15} />}
+          size="sm"
+          tooltipSide="top"
+          onClick={() => playbackController.stepFrames(-1)}
+        />
+
+        <Tooltip label={isPlaying ? "Pause  Space" : "Play  Space"} side="top">
+          <button
+            onClick={togglePlay}
+            aria-label={isPlaying ? "Pause" : "Play"}
+            className={cx(
+              "mx-0.5 flex h-9 w-9 items-center justify-center rounded-md",
+              "bg-accent text-accent-fg shadow-e1 transition-colors duration-150",
+              "hover:bg-accent-hover active:bg-accent-press",
+              !isPlaying && "pl-0.5",
+            )}
+          >
+            {isPlaying ? <IconPause size={16} /> : <IconPlay size={16} />}
+          </button>
+        </Tooltip>
+
+        <IconButton
+          label="Next frame  →"
+          icon={<IconStepForward size={15} />}
+          size="sm"
+          tooltipSide="top"
+          onClick={() => playbackController.stepFrames(1)}
+        />
+
+        <div className="mx-1.5 h-5 w-px bg-line-subtle" />
+
+        <span className="pr-2 font-mono text-xs tabular-nums">
+          <span className="text-ink">{(playhead / 1e6).toFixed(2)}</span>
+          <span className="text-ink-faint"> / {(durationUs / 1e6).toFixed(2)}s</span>
         </span>
       </div>
     </div>
-  );
-}
-
-function TransportButton({
-  label,
-  title,
-  onClick,
-}: {
-  label: string;
-  title: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      className="w-9 h-9 rounded-lg bg-[var(--panel-2)] border border-[var(--border)] text-xs text-[var(--text-dim)] hover:text-white hover:border-white/25 transition-colors"
-    >
-      {label}
-    </button>
   );
 }

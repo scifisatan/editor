@@ -3,6 +3,8 @@
 import { useEffect, useRef } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import type { CaptionStyle } from "@/lib/editor/model/types";
+import { SectionLabel, cx } from "@/components/ui";
+import { IconCheck } from "@/components/icons";
 
 /**
  * Caption style presets with live canvas previews rendered through the real
@@ -14,10 +16,8 @@ export default function CaptionStylePicker() {
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
 
   return (
-    <div>
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)] mb-2">
-        Caption Style
-      </h3>
+    <section>
+      <SectionLabel>Caption style</SectionLabel>
       <div className="grid grid-cols-2 gap-2">
         {project.captionStyles.map((style) => (
           <StyleCard
@@ -25,13 +25,11 @@ export default function CaptionStylePicker() {
             style={style}
             active={project.captionStyleId === style.id}
             onSelect={() => setCaptionStyle(style.id)}
-            sampleText={
-              selectedClipId ? undefined : "This is a caption"
-            }
+            sampleText={selectedClipId ? undefined : "This is a caption"}
           />
         ))}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -62,7 +60,7 @@ function StyleCard({
       const W = 240;
       const H = 120;
       ctx.clearRect(0, 0, W, H);
-      ctx.fillStyle = "#0a0a0c";
+      ctx.fillStyle = "#050609";
       ctx.fillRect(0, 0, W, H);
       drawCaption(ctx, W, H, sampleText ?? "THIS IS A CAPTION", undefined, style, {
         localTimeUs: 10_000_000,
@@ -78,16 +76,30 @@ function StyleCard({
   return (
     <button
       onClick={onSelect}
-      className={`relative rounded-xl overflow-hidden border transition-all ${
+      aria-pressed={active}
+      className={cx(
+        "group relative overflow-hidden rounded-md border transition-all duration-200 ease-out",
         active
-          ? "border-[var(--accent)] ring-1 ring-[var(--accent)]"
-          : "border-[var(--border)] hover:border-white/25"
-      }`}
+          ? "border-accent shadow-glow"
+          : "border-line hover:border-line-strong",
+      )}
     >
-      <canvas ref={canvasRef} width={240} height={120} className="w-full block" />
-      <span className="absolute bottom-1 left-2 text-[10px] font-medium text-white/90 drop-shadow">
+      <canvas ref={canvasRef} width={240} height={120} className="block w-full" />
+
+      {/* Legibility scrim so the name never fights the preview. */}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-black/80 to-transparent"
+      />
+      <span className="absolute bottom-1.5 left-2 text-[10px] font-medium text-white">
         {style.name}
       </span>
+
+      {active && (
+        <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-accent-fg">
+          <IconCheck size={10} strokeWidth={3} />
+        </span>
+      )}
     </button>
   );
 }

@@ -1,15 +1,19 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { RULER_HEIGHT } from "./trackTheme";
 
 /**
  * Adaptive time ruler. Clicking or dragging seeks the playhead.
+ *
+ * Drawn on canvas rather than in DOM because at 300 px/s a thirty-second
+ * project would otherwise mean thousands of tick elements.
  */
 export default function TimelineRuler({
   widthUs,
   pxPerUs,
   onSeek,
-  height = 28,
+  height = RULER_HEIGHT,
 }: {
   widthUs: number;
   pxPerUs: number;
@@ -32,7 +36,7 @@ export default function TimelineRuler({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, height);
 
-    ctx.fillStyle = "#141416";
+    ctx.fillStyle = "#0e1014";
     ctx.fillRect(0, 0, cssWidth, height);
 
     // Choose a "nice" tick interval.
@@ -40,29 +44,38 @@ export default function TimelineRuler({
     const intervalUs = niceInterval((targetTicksPx / pxPerUs) * 1e6);
     const minorIntervalUs = intervalUs / (intervalUs >= 5_000_000 ? 5 : 4);
 
-    ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.font =
+      "500 10px var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textBaseline = "top";
 
     for (let t = 0; t <= widthUs; t += minorIntervalUs) {
       const x = Math.round(t * pxPerUs) + 0.5;
       const major = t % intervalUs < minorIntervalUs / 2;
-      ctx.strokeStyle = major ? "#3f3f46" : "#29292e";
+      ctx.strokeStyle = major ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.09)";
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(x, major ? height - 14 : height - 7);
+      ctx.moveTo(x, major ? height - 9 : height - 5);
       ctx.lineTo(x, height);
       ctx.stroke();
+
       if (major && x > 18) {
-        ctx.fillStyle = "#9b9ba1";
+        ctx.fillStyle = "#7a8494";
         const sec = t / 1e6;
         const m = Math.floor(sec / 60);
         const s = sec % 60;
-        const label =
-          Number.isInteger(s)
-            ? `${m}:${String(Math.round(s)).padStart(2, "0")}`
-            : `${sec.toFixed(1)}s`;
-        ctx.fillText(label, x + 4, 4);
+        const label = Number.isInteger(s)
+          ? `${m}:${String(Math.round(s)).padStart(2, "0")}`
+          : `${sec.toFixed(1)}s`;
+        ctx.fillText(label, x + 5, 6);
       }
     }
+
+    // Baseline hairline so the ruler reads as its own band.
+    ctx.strokeStyle = "rgba(255,255,255,0.055)";
+    ctx.beginPath();
+    ctx.moveTo(0, height - 0.5);
+    ctx.lineTo(cssWidth, height - 0.5);
+    ctx.stroke();
   }, [widthUs, pxPerUs, height]);
 
   const seekFromPointer = (clientX: number): void => {
