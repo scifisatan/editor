@@ -1,0 +1,188 @@
+/**
+ * SequentialFrameReader — shared, worker-safe frame serving for one video
+ * track's VideoSampleSink.
+ *
+ * Design invariants:
+ *  - A single decode iterator stays alive during continuous playback; its
+ *    position is bounded to ~LOOKAHEAD_US ahead of the requested time, so
+ *    decoding never "runs away" from the playhead.
+ *  - A small buffer of decoded frames is kept around the requested time.
+ *    Repeated requests for the same time serve the same frame (stable pause).
+ *  - Only genuine backward jumps (beyond the serve window) or big forward
+ *    jumps restart the decoder via keyframe seek.
+ *
+ * Bitmap ownership:
+ *  - Frames evicted from the buffer are handed to `onFrame` (callee owns them
+ *    — cache or close).
+ *  - The returned bitmap is a fresh clone the caller must close.
+ */
+import type { VideoSampleSink } from "mediabunny";
+
+export interface PulledFrame {
+  bitmap: ImageBitmap;
+  tsUs: number;
+}
+
+export type FrameCacheSink = (tsUs: number, bitmap: ImageBitmap) => void;
+export type ExactDecoder = (tsUs: number) => Promise<ImageBitmap | null>;
+
+const SERVE_WINDOW_US = 150_000; // max |served - requested| before exact seek
+const LOOKAHEAD_US = 80_000; // keep frames decoded up to target + this
+const BACKWARD_RESTART_US = SERVE_WINDOW_US; // restart when buffer is past this
+const FORWARD_RESTART_US = 600_000; // big forward jump: keyframe seek wins
+const MAX_BUFFER = 16;
+
+async function videoSampleToBitmap(sample: import("mediabunny").VideoSample): Promise<ImageBitmap> {
+  const source = sample.toCanvasImageSource();
+  try {
+    return await createImageBitmap(source as ImageBitmapSource);
+  } finally {
+    if (typeof VideoFrame !== "undefined" && source instanceof VideoFrame) {
+      source.close();
+    }
+  }
+}
+
+export class SequentialFrameReader {
+  private iterator: AsyncGenerator<PulledFrame, void, unknown> | null = null;
+  private buffer: PulledFrame[] = [];
+  private pendingSeekUs = 0;
+
+  constructor(private sink: VideoSampleSink) {}
+
+  // -------------------------------------------------------------------------
+  // Internals
+  // -------------------------------------------------------------------------
+
+  private ensureIterator(): void {
+    if (this.iterator) return;
+    const startSec = Math.max(0, this.pendingSeekUs) / 1e6 - 0.05;
+    this.iterator = this.wrap(this.sink.samples(startSec));
+  }
+
+  private wrap(
+    raw: AsyncGenerator<import("mediabunny").VideoSample, void, unknown>,
+  ): AsyncGenerator<PulledFrame, void, unknown> {
+    async function* gen() {
+      try {
+        for (;;) {
+          let res: IteratorResult<import("mediabunny").VideoSample>;
+          try {
+            res = await raw.next();
+          } catch {
+            return;
+          }
+          if (res.done || !res.value) return;
+          const sample = res.value;
+          const tsUs = Math.round(sample.timestamp * 1e6);
+          let bitmap: ImageBitmap;
+          try {
+            bitmap = await videoSampleToBitmap(sample);
+          } catch {
+            continue;
+          } finally {
+            sample.close();
+          }
+          yield { bitmap, tsUs };
+        }
+      } finally {
+        raw.return?.(undefined).catch(() => {});
+      }
+    }
+    return gen();
+  }
+
+  private async pullRaw(): Promise<PulledFrame | null> {
+    this.ensureIterator();
+    if (!this.iterator) return null;
+    const res = await this.iterator
+      .next()
+      .catch(() => ({ done: true, value: undefined }) as IteratorReturnResult<void>);
+    if (res.done || !res.value) {
+      this.iterator = null;
+      return null;
+    }
+    return res.value;
+  }
+
+  /** Current decode position: last buffered frame, or the pending seek point. */
+  private positionUs(): number {
+    return this.buffer.length
+      ? this.buffer[this.buffer.length - 1].tsUs
+      : this.pendingSeekUs;
+  }
+
+  private restart(atUs: number): void {
+    this.close();
+    this.pendingSeekUs = atUs;
+  }
+
+  // -------------------------------------------------------------------------
+  // Public API
+  // -------------------------------------------------------------------------
+
+  close(): void {
+    this.iterator?.return?.(undefined).catch(() => {});
+    this.iterator = null;
+    for (const f of this.buffer) f.bitmap.close();
+    this.buffer = [];
+  }
+
+  /**
+   * Returns the decoded frame closest to `targetUs`.
+   * See module docs for buffering and ownership semantics.
+   */
+  async readAt(
+    targetUs: number,
+    onFrame: FrameCacheSink,
+    decodeExact: ExactDecoder,
+  ): Promise<ImageBitmap | null> {
+    // Decoder over-run: every buffered frame is far ahead of the request —
+    // the playhead moved backwards. Snap back via keyframe seek.
+    if (this.buffer.length > 0 && this.buffer[0].tsUs > targetUs + BACKWARD_RESTART_US) {
+      this.restart(targetUs);
+    }
+    // Big forward jump: linear catch-up would decode hundreds of frames;
+    // a keyframe seek is faster and deterministic.
+    if (this.positionUs() < targetUs - FORWARD_RESTART_US) {
+      this.restart(targetUs);
+    }
+
+    // Evict buffered frames far behind the target; hand them to the cache.
+    while (
+      this.buffer.length > 0 &&
+      this.buffer[0].tsUs < targetUs - SERVE_WINDOW_US
+    ) {
+      const f = this.buffer.shift()!;
+      onFrame(f.tsUs, f.bitmap);
+    }
+
+    // Fill the lookahead window.
+    while (this.buffer.length < MAX_BUFFER) {
+      if (this.positionUs() > targetUs + LOOKAHEAD_US) break;
+      const frame = await this.pullRaw();
+      if (!frame) break; // stream ended
+      this.buffer.push(frame);
+    }
+
+    // Serve the closest buffered frame within the window.
+    if (this.buffer.length > 0) {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < this.buffer.length; i++) {
+        const d = Math.abs(this.buffer[i].tsUs - targetUs);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestDist <= SERVE_WINDOW_US) {
+        return createImageBitmap(this.buffer[bestIdx].bitmap);
+      }
+    }
+
+    // Nothing usable buffered (e.g. end of stream or post-restart gap).
+    this.restart(targetUs);
+    return decodeExact(targetUs);
+  }
+}

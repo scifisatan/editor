@@ -1,36 +1,118 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Reelcut — Browser-native Short-form Video Editor
 
-## Getting Started
+A production-quality, browser-based editor for TikTok / Reels / Shorts-style
+UGC videos. Built with **Next.js + TypeScript + Tailwind + Zustand**, decoded
+and encoded entirely with the **WebCodecs API** and muxed with
+[mediabunny](https://github.com/Vanilagy/mediabunny) — no FFmpeg in the
+rendering path.
 
-First, run the development server:
+## Features
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- **Import** — drag & drop or file picker (MP4 / WebM), multi-file support,
+  capability detection before decoding, metadata probing (duration, size,
+  codec, fps, audio tracks), filmstrip thumbnails and waveform peaks.
+- **Timeline editing** — 9:16 / 1:1 / 16:9 canvases (integer-microsecond
+  timeline), drag-to-move clips with snapping, trim handles, split at playhead,
+  delete, zoomable ruler, draggable playhead, undo/redo via command pattern.
+- **Captions** — transcription through an abstracted provider (mock by
+  default; OpenAI Whisper when `OPENAI_API_KEY` is set). Word-level timestamps
+  power highlight/karaoke/pop styles. 7 presets: Minimal, Bold, Highlight,
+  Box, Karaoke, Pop, Hormozi — each previewed live on canvas. Captions appear
+  as editable clips on a caption track (edit text/timing, merge, split).
+- **AI Hooks & CTAs** — abstracted `ContentGenerationProvider` backed by
+  `/api/ai` (curated mock generator, optional OpenAI). Selecting a suggestion
+  adds a text overlay clip to the Hook track (0–3s) or the CTA track
+  (last 3s of the project).
+- **Export** — real client-side render+encode in a Web Worker:
+  deterministic frame scheduler → compositor → `VideoEncoder` → muxer →
+  MP4 (H.264/AAC) with automatic fallback to WebM (VP9/VP8 + Opus).
+  Progress reporting and cancellation; the UI never freezes.
+
+## Architecture
+
+```
+src/
+├── app/
+│   ├── editor/page.tsx          # Editor entry (client-only)
+│   └── api/
+│       ├── ai/route.ts           # Hooks/CTAs — mock + optional OpenAI
+│       └── transcribe/route.ts   # Transcription — mock + optional Whisper
+├── components/editor/
+│   ├── Editor.tsx                # Layout shell + shortcuts
+│   ├── EditorHeader.tsx          # Project name, aspect ratio, undo/redo, export
+│   ├── Sidebar.tsx               # Media / Captions / Hooks / CTA panels
+│   ├── preview/VideoPreview.tsx  # Canvas driven by the shared Compositor
+│   ├── timeline/                 # Ruler, tracks, clips, playhead
+│   ├── panels/                   # Media, CaptionPanel, StylePicker, Inspector…
+│   └── export/ExportDialog.tsx   # Settings, progress, cancel, download
+└── lib/
+    ├── editor/                   # Domain layer (no React)
+    │   ├── model/                # Types + factories (µs timing everywhere)
+    │   ├── timeline/             # Pure queries + mutation operations
+    │   ├── playback/             # PlaybackController (rAF)
+    │   ├── persistence/          # IndexedDB ProjectRepository / MediaRepository
+    │   └── ai/                   # Transcription & content provider abstractions
+    ├── media/
+    │   ├── MediaEngine.ts        # Per-asset sessions, frames, thumbs, waveforms
+    │   ├── capability.ts         # Feature detection + export codec strategy input
+    │   ├── errors.ts             # Typed MediaError codes
+    │   └── export/               # ExportService (worker bridge) + codec strategy
+    ├── render/
+    │   ├── Compositor.ts         # renderProject() — shared by preview AND export
+    │   └── TextRenderer.ts       # Caption/overlay drawing (DOM-free, worker-safe)
+    ├── workers/export.worker.ts  # Full decode→compose→encode→mux pipeline
+    └── stores/editorStore.ts     # Zustand store (project state + transient UI)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Key invariants:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **One renderer.** Preview and export both call `renderProject()`; exported
+  video is pixel-identical to what you see.
+- **Integer microseconds** are the authoritative timeline unit; conversion to
+  seconds happens only at the mediabunny boundary.
+- **No media processing on the React thread.** Decoding runs through
+  mediabunny sinks (WebCodecs underneath); export runs fully in a worker.
+- **Explicit resource release.** `VideoSample.close()`, ImageBitmap LRU cache
+  eviction, decoder iterator teardown, worker termination.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Persistence
 
-## Learn More
+Projects autosave (~1s debounce) to IndexedDB along with their source files,
+filmstrips and waveforms, so a reload restores the full session.
 
-To learn more about Next.js, take a look at the following resources:
+## AI providers
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Capability | Default (no config) | With `OPENAI_API_KEY` |
+|---|---|---|
+| Transcription | Deterministic mock transcript with word timings | Whisper (`whisper-1`, verbose word timestamps) |
+| Hooks / CTAs | Contextual mock suggestions seeded from transcript keywords | GPT-4o-mini JSON generation |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Codec strategy
 
-## Deploy on Vercel
+Before encoding, the worker probes encodability (`canEncodeVideo`,
+`getFirstEncodableAudioCodec`, plus explicit
+`VideoEncoder.isConfigSupported` checks on the main thread for UI display):
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+1. **MP4 · H.264 + AAC** (preferred)
+2. **WebM · VP9 + Opus**
+3. **WebM · VP8 + Opus**
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The chosen format is shown in the export dialog. Browsers without WebCodecs
+show an explicit unsupported-browser banner.
+
+### FFmpeg fallback policy
+
+FFmpeg is intentionally **not** part of the architecture. It may only be
+introduced as a documented fallback for features that cannot reasonably be
+implemented with WebCodecs/browser APIs (e.g., exotic source codecs). No
+current feature relies on it.
+
+## Requirements
+
+- Chrome / Edge 94+, Safari 16.4+ (WebCodecs required)
+- Minimum comfortable viewport: 1280×720 (desktop-first)
+
+```bash
+npm install
+npm run dev     # http://localhost:3000/editor
+```
