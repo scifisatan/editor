@@ -112,7 +112,10 @@ export interface CaptionClipPayload {
 
 export interface CaptionWord {
   text: string;
-  startUs: number; // absolute timeline time
+  /** CLIP-RELATIVE: offset from the owning clip's startUs. The renderer
+   *  highlights against the clip's local time, so moving/trimming the clip
+   *  keeps highlighting in sync. */
+  startUs: number;
   endUs: number;
 }
 
@@ -198,6 +201,4 @@ export interface EditorProject {
 
   captionStyleId: string;
   captionStyles: CaptionStyle[];
-  hookOverlayIds: string[]; // overlay clip ids belonging to hooks
-  ctaOverlayIds: string[];
 }

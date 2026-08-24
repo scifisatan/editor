@@ -66,7 +66,6 @@ function StyleCard({
       ctx.fillRect(0, 0, W, H);
       drawCaption(ctx, W, H, sampleText ?? "THIS IS A CAPTION", undefined, style, {
         localTimeUs: 10_000_000,
-        absoluteTimeUs: 10_000_000,
         positionY: 0.5,
       });
     };

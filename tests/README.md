@@ -100,6 +100,34 @@ desync — always mutate the project through `execute()` / `replaceProject()` /
 `resetToNewProject()`, never via `setState({ project })`. The store tests
 enforce this (`beforeEach` uses `replaceProject`).
 
+### 9. Playback clock & history predicates (C2/H3)
+
+- **AudioContext is the playback clock.** `PlaybackController.play()` anchors
+  the playhead to `getAudioClockUs()` (the AudioContext hardware clock) and
+  derives every subsequent frame position from it. rAF deltas are only the
+  fallback when no audio clock exists. Never reintroduce pure rAF-delta
+  accumulation — it drifts under load and desyncs preview from audio/export.
+- **Validate commands before executing.** `canSplitAt` / `canMergeCaptions`
+  must gate `splitSelectedAtPlayhead` / `mergeSelectedCaptions`. NEVER use the
+  execute-then-undo rollback pattern: `execute()` clears the redo stack
+  unconditionally, so a failed command destroyed undo history (shipped bug).
+
+### 10. Resource ownership (C1/C3)
+
+- **Media blobs persist at import/removal ONLY** (`mediaLibrary.persist`).
+  Never persist media from `execute()` — the caption inspector fires it per
+  keystroke, which used to rewrite every source video into IndexedDB on each
+  character typed.
+- **Bitmap ownership at the render boundary:** `renderProject` hands each
+  resolved bitmap to `options.releaseFrame` after painting. Preview omits it
+  (its LRU cache owns bitmaps); the export worker closes them (it has no
+  cache — omitting this leaked one full-resolution bitmap per frame).
+- **Caption word timings are CLIP-RELATIVE** to `clip.startUs`. The renderer
+  highlights against the clip's local time. `trimClip` shifts/clips words;
+  `splitClipAt` re-times the right half; `updateCaptionText` reconciles words
+  against re-tokenized text (`reconcileCaptionWords`); `hydrateFromSaved`
+  migrates legacy absolute-timing projects. Do not revert to absolute times.
+
 ---
 
 ## Notes for AI agents / new contributors

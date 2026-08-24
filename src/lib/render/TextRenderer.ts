@@ -95,10 +95,9 @@ function clamp01(v: number): number {
 // ---------------------------------------------------------------------------
 
 export interface CaptionRenderOptions {
-  /** Local time within the caption clip, us. */
+  /** Local time within the caption clip, us. Word timings are clip-relative
+   *  and highlight against this clock. */
   localTimeUs: number;
-  /** Absolute time on the timeline, us (for word timings). */
-  absoluteTimeUs: number;
   positionY?: number;
   fadeInUs?: number;
 }
@@ -144,7 +143,7 @@ export function drawCaption(
   const fadeIn = clamp01(opts.localTimeUs / (opts.fadeInUs ?? 150_000));
   ctx.globalAlpha *= fadeIn;
 
-  const nowUs = opts.absoluteTimeUs;
+  const nowUs = opts.localTimeUs;
   const anim = style.animation ?? "none";
 
   lines.forEach((line, li) => {
@@ -236,8 +235,6 @@ export function drawTextOverlay(
   ctx.translate(canvasW * overlay.position.x, canvasH * overlay.position.y + offsetY);
   ctx.scale(scale, scale);
 
-  ctx.textAlign = overlay.style.textAlign === "center" ? "center" : overlay.style.textAlign;
-  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = fontString(overlay.style.fontFamily, overlay.style.fontWeight, fontSizePx);
 

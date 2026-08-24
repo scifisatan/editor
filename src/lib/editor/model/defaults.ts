@@ -174,7 +174,5 @@ export function createEmptyProject(name = "Untitled project"): EditorProject {
     mediaAssets: [],
     captionStyleId: "hormozi",
     captionStyles: createCaptionPresets(),
-    hookOverlayIds: [],
-    ctaOverlayIds: [],
   };
 }

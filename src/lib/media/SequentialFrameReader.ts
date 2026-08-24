@@ -47,6 +47,13 @@ export class SequentialFrameReader {
   private iterator: AsyncGenerator<PulledFrame, void, unknown> | null = null;
   private buffer: PulledFrame[] = [];
   private pendingSeekUs = 0;
+  /**
+   * Re-entrancy lock (H4): the compositor resolves frames via Promise.all,
+   * so two clips sharing one asset can call readAt concurrently. readAt
+   * mutates the iterator and buffer across await points — serialize every
+   * call behind a per-reader promise chain.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private sink: VideoSampleSink) {}
 
@@ -132,7 +139,19 @@ export class SequentialFrameReader {
    * Returns the decoded frame closest to `targetUs`.
    * See module docs for buffering and ownership semantics.
    */
-  async readAt(
+  readAt(
+    targetUs: number,
+    onFrame: FrameCacheSink,
+    decodeExact: ExactDecoder,
+  ): Promise<ImageBitmap | null> {
+    const run = this.queue.then(() =>
+      this._readAt(targetUs, onFrame, decodeExact),
+    );
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async _readAt(
     targetUs: number,
     onFrame: FrameCacheSink,
     decodeExact: ExactDecoder,

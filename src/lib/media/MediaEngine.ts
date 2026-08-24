@@ -18,7 +18,7 @@ import {
 } from "mediabunny";
 import type { InputAudioTrack, InputVideoTrack } from "mediabunny";
 import type { MediaAsset, MediaAssetMetadata } from "../editor/model/types";
-import { secondsToUs, usToSeconds } from "../editor/model/defaults";
+import { secondsToUs, usToSeconds, uid } from "../editor/model/defaults";
 import { MediaError } from "./errors";
 import { LruCache } from "./FrameCache";
 import { SequentialFrameReader } from "./SequentialFrameReader";
@@ -29,6 +29,8 @@ interface AssetSession {
   audioTrack: InputAudioTrack | null;
   videoSink: VideoSampleSink | null;
   audioBufferSink: AudioBufferSink | null;
+  /** Frame duration in µs, resolved lazily from packet stats (M1). */
+  frameStepUs: number | null;
 }
 
 const FRAME_CACHE_CAPACITY = 120;
@@ -72,6 +74,7 @@ class MediaEngineImpl {
       audioTrack,
       videoSink: videoTrack ? new VideoSampleSink(videoTrack) : null,
       audioBufferSink: audioTrack ? new AudioBufferSink(audioTrack) : null,
+      frameStepUs: null,
     });
   }
 
@@ -82,11 +85,6 @@ class MediaEngineImpl {
     this.readers.delete(assetId);
     this.sessions.delete(assetId);
     this.frameCache.clear();
-  }
-
-  dispose(): void {
-    for (const id of [...this.sessions.keys()]) this.destroySession(id);
-    this.frameCache.dispose();
   }
 
   getSession(assetId: string): AssetSession {
@@ -104,7 +102,7 @@ class MediaEngineImpl {
   // -------------------------------------------------------------------------
 
   async probe(file: File): Promise<{ metadata: MediaAssetMetadata }> {
-    const tmpId = `probe-${Math.random().toString(36).slice(2)}`;
+    const tmpId = uid("probe-");
     await this.createSession(tmpId, file);
     try {
       const s = this.getSession(tmpId);
@@ -144,7 +142,7 @@ class MediaEngineImpl {
 
     const { metadata } = await this.probe(file);
     const asset: MediaAsset = {
-      id: `asset-${Math.random().toString(36).slice(2, 12)}`,
+      id: uid("asset-"),
       name: file.name,
       type: isVideo ? "video" : "audio",
       mimeType: file.type || "application/octet-stream",
@@ -158,18 +156,6 @@ class MediaEngineImpl {
   // -------------------------------------------------------------------------
   // Thumbnails
   // -------------------------------------------------------------------------
-
-  async getThumbnail(assetId: string, timeUs: number, maxWidth = 160): Promise<string> {
-    const s = this.getSession(assetId);
-    if (!s.videoSink) return "";
-    const sample = await s.videoSink.getSample(usToSeconds(timeUs));
-    if (!sample) return "";
-    try {
-      return videoSampleToDataUrl(sample, maxWidth);
-    } finally {
-      sample.close();
-    }
-  }
 
   async generateFilmstrip(assetId: string, count = 8, maxWidth = 128): Promise<string[]> {
     const s = this.getSession(assetId);
@@ -236,12 +222,28 @@ class MediaEngineImpl {
   // -------------------------------------------------------------------------
 
   async requestFrame(assetId: string, sourceTimeUs: number): Promise<ImageBitmap | null> {
-    const cacheKey = `${assetId}:${sourceTimeUs}`;
-    const cached = this.frameCache.get(cacheKey);
-    if (cached) return cached;
-
     const s = this.getSession(assetId);
     if (!s.videoSink) return null;
+
+    // M1: quantize the requested time to the asset's frame grid. Playhead
+    // times from rAF accumulation are effectively unique floats — without
+    // quantization, cache lookups almost never hit and the LRU fills with
+    // entries nothing will ever read again.
+    if (s.frameStepUs === null) {
+      try {
+        const stats = await s.videoTrack!.computePacketStats(30);
+        s.frameStepUs = stats.averagePacketRate > 0
+          ? Math.round(1e6 / stats.averagePacketRate)
+          : 33_333;
+      } catch {
+        s.frameStepUs = 33_333;
+      }
+    }
+    const bucket = Math.max(1, s.frameStepUs);
+    const quantizedUs = Math.round(sourceTimeUs / bucket) * bucket;
+    const cacheKey = `${assetId}:${quantizedUs}`;
+    const cached = this.frameCache.get(cacheKey);
+    if (cached) return cached;
 
     let reader = this.readers.get(assetId);
     if (!reader) {
@@ -256,10 +258,6 @@ class MediaEngineImpl {
     );
     if (bitmap) this.frameCache.set(cacheKey, bitmap);
     return bitmap;
-  }
-
-  resetReader(assetId: string): void {
-    this.readers.delete(assetId);
   }
 
   /** Decode a single frame via keyframe seek. */

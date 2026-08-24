@@ -13,6 +13,29 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+// ---------------------------------------------------------------------------
+// Predicates (H3): validate BEFORE executing so failed operations never
+// reach execute() — the old execute-then-undo rollback destroyed the redo
+// stack, since execute() clears `future` unconditionally.
+// ---------------------------------------------------------------------------
+
+export function canSplitAt(project: EditorProject, clipId: string, atUs: number): boolean {
+  const found = findClip(project, clipId);
+  if (!found) return false;
+  const offset = atUs - found.clip.startUs;
+  return offset > 0 && offset < found.clip.durationUs;
+}
+
+export function canMergeCaptions(project: EditorProject, clipAId: string, clipBId: string): boolean {
+  const a = findClip(project, clipAId);
+  const b = findClip(project, clipBId);
+  if (!a || !b || !a.clip.caption || !b.clip.caption) return false;
+  if (a.track.id !== b.track.id) return false;
+  const [first, second] =
+    a.clip.startUs <= b.clip.startUs ? [a.clip, b.clip] : [b.clip, a.clip];
+  return second.startUs - (first.startUs + first.durationUs) <= 300_000;
+}
+
 export function moveClip(project: EditorProject, clipId: string, newStartUs: number): void {
   const found = findClip(project, clipId);
   if (!found) return;
@@ -27,6 +50,7 @@ export function trimClip(
   const found = findClip(project, clipId);
   if (!found) return;
   const clip = found.clip;
+  const oldStartUs = clip.startUs;
   const hasSource = clip.sourceStartUs !== undefined && clip.sourceDurationUs !== undefined;
 
   if (opts.newStartUs !== undefined) {
@@ -50,6 +74,21 @@ export function trimClip(
     } else {
       clip.durationUs = dur;
     }
+  }
+
+  // Caption words are stored CLIP-RELATIVE (H2): keep them locked to the
+  // spoken content when the clip's start or length changes, otherwise
+  // moving/trimming a caption desyncs the word highlighting.
+  if (clip.caption) {
+    const shift = clip.startUs - oldStartUs;
+    if (shift !== 0) {
+      clip.caption.words = clip.caption.words
+        .map((w) => ({ ...w, startUs: w.startUs - shift, endUs: w.endUs - shift }))
+        .filter((w) => w.endUs > 0);
+      for (const w of clip.caption.words) w.startUs = Math.max(0, w.startUs);
+    }
+    clip.caption.words = clip.caption.words.filter((w) => w.startUs < clip.durationUs);
+    for (const w of clip.caption.words) w.endUs = Math.min(w.endUs, clip.durationUs);
   }
 }
 
@@ -95,12 +134,19 @@ export function splitClipAt(
 
   // Split caption word timings.
   if (left.caption && right.caption) {
-    // Partition words by their spoken midpoint. Word timings stay ABSOLUTE
-    // (timeline time) — the compositor highlights against absolute timeUs,
-    // so re-timing words relative to the new clip would break highlighting.
+    // Partition words by their spoken midpoint, then re-time the right half
+    // CLIP-RELATIVE to the new clip's start (words are stored relative to
+    // their owning clip — see CaptionWord). Straddling words clamp to the
+    // boundary; the ≤1-frame inaccuracy at the split point is acceptable.
     const words = left.caption.words;
-    const leftWords = words.filter((w) => (w.startUs + w.endUs) / 2 < atUs);
-    const rightWords = words.filter((w) => (w.startUs + w.endUs) / 2 >= atUs);
+    const leftWords = words.filter((w) => (w.startUs + w.endUs) / 2 < offset);
+    const rightWords = words
+      .filter((w) => (w.startUs + w.endUs) / 2 >= offset)
+      .map((w) => ({
+        ...w,
+        startUs: Math.max(0, w.startUs - offset),
+        endUs: Math.min(w.endUs - offset, right.durationUs),
+      }));
     left.caption.words = leftWords;
     right.caption.words = rightWords;
     if (leftWords.length) left.caption.text = leftWords.map((w) => w.text).join(" ");
@@ -161,4 +207,53 @@ export function addClipToTrack(
   const full: TimelineClip = { id: clip.id ?? uid("clip-"), ...clip };
   track.clips.push(full);
   return full.id;
+}
+
+/**
+ * Reconciles caption words after a free-form text edit (M5).
+ *
+ * `updateCaptionText` replaces the display string but the word array carries
+ * the karaoke timings — left untouched, deleting one word shifts every
+ * subsequent word's timing onto the wrong token. Strategy:
+ *  - tokens that match an existing word (in order) keep that word's timing
+ *  - new tokens interpolate at the end of the preceding word (300ms)
+ *  - unmatched old words are dropped
+ */
+export function reconcileCaptionWords(
+  words: Array<{ text: string; startUs: number; endUs: number }>,
+  newText: string,
+): Array<{ text: string; startUs: number; endUs: number }> {
+  const tokens = newText.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  if (words.length === 0) {
+    // No timings to preserve — distribute evenly across a nominal duration.
+    const perWord = 300_000;
+    return tokens.map((text, i) => ({
+      text,
+      startUs: i * perWord,
+      endUs: (i + 1) * perWord,
+    }));
+  }
+
+  const out: Array<{ text: string; startUs: number; endUs: number }> = [];
+  let searchFrom = 0;
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    let matched = -1;
+    for (let i = searchFrom; i < words.length; i++) {
+      if (words[i].text.toLowerCase() === lower) {
+        matched = i;
+        break;
+      }
+    }
+    if (matched >= 0) {
+      out.push({ ...words[matched], text: token });
+      searchFrom = matched + 1;
+    } else {
+      const prev = out[out.length - 1] ?? words[searchFrom] ?? words[words.length - 1];
+      const startUs = prev ? prev.endUs : 0;
+      out.push({ text: token, startUs, endUs: startUs + 300_000 });
+    }
+  }
+  return out;
 }

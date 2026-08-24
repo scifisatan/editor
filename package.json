@@ -8,11 +8,11 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "node scripts/e2e/audio-timeline.cjs && node scripts/e2e/preview-frames.cjs"
   },
   "dependencies": {
     "mediabunny": "^1.55.2",
-    "nanoid": "^6.0.1",
     "next": "14.2.35",
     "react": "^18",
     "react-dom": "^18",

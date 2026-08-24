@@ -32,8 +32,6 @@ function project(tracks: TimelineTrack[]): EditorProject {
     mediaAssets: [],
     captionStyleId: "x",
     captionStyles: [],
-    hookOverlayIds: [],
-    ctaOverlayIds: [],
   };
 }
 

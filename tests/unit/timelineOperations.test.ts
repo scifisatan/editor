@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MIN_CLIP_DURATION_US,
+  reconcileCaptionWords,
   deleteClip,
   mergeCaptionClips,
   moveClip,
@@ -34,8 +35,6 @@ function project(tracks: TimelineTrack[]): EditorProject {
     mediaAssets: [],
     captionStyleId: "x",
     captionStyles: [],
-    hookOverlayIds: [],
-    ctaOverlayIds: [],
   };
 }
 
@@ -104,14 +103,17 @@ describe("splitClipAt", () => {
 
     // Left keeps words that ended before the split point.
     expect(result.left.caption!.words.map((w) => w.text)).toEqual(["Hello", "world"]);
-    // Right keeps words spoken after the split. Word timings stay ABSOLUTE
-    // (timeline time) — the compositor highlights against absolute timeUs.
+    // Right keeps words spoken after the split, re-timed CLIP-RELATIVE to the
+    // new clip's start ("again": absolute 1.0–1.5s, right clip starts 1.2s →
+    // relative 0–0.3s, start clamped from -0.2s).
     expect(result.right.caption!.words.map((w) => w.text)).toEqual(["again"]);
-    expect(result.right.caption!.words[0].startUs).toBe(1 * US);
-    expect(result.right.caption!.words[0].endUs).toBe(1.5 * US);
+    expect(result.right.caption!.words[0].startUs).toBe(0);
+    expect(result.right.caption!.words[0].endUs).toBe(0.3 * US);
     // Right clip text reflects its remaining words.
     expect(result.right.caption!.text).toBe("again");
     expect(result.left.caption!.text).toBe("Hello world");
+    // Left words keep their clip-relative timings (left clip start unchanged).
+    expect(result.left.caption!.words.map((w) => w.startUs)).toEqual([0, 500_000]);
   });
 
   it("does not mutate the original clip object identity in the track (replaces with two)", () => {
@@ -174,6 +176,76 @@ describe("deleteClip", () => {
     expect(deleteClip(proj, "v1")).toBe(true);
     expect(proj.tracks[0].clips.map((c) => c.id)).toEqual(["v2"]);
     expect(deleteClip(proj, "nope")).toBe(false);
+  });
+});
+
+describe("caption word timing integrity (H2/M5)", () => {
+  function captionProject() {
+    return project([
+      track("caption", "t1", [
+        {
+          id: "c1",
+          startUs: 2 * US,
+          durationUs: 2 * US,
+          caption: {
+            text: "Hello world",
+            words: [
+              { text: "Hello", startUs: 0, endUs: 1 * US },
+              { text: "world", startUs: 1 * US, endUs: 2 * US },
+            ],
+          },
+        },
+      ]),
+    ]);
+  }
+
+  it("H2: moving a caption keeps word highlighting aligned (words are clip-relative)", () => {
+    const proj = captionProject();
+    moveClip(proj, "c1", 10 * US);
+    const clip = proj.tracks[0].clips[0];
+    // Word times are relative — moving the clip must NOT change them.
+    expect(clip.caption!.words.map((w) => w.startUs)).toEqual([0, 1 * US]);
+  });
+
+  it("H2: head-trimming a caption shifts word times with the content", () => {
+    const proj = captionProject();
+    // Trim head by 0.5s: clip now starts at 2.5s, "Hello" is half consumed.
+    trimClip(proj, "c1", { newStartUs: 2.5 * US, newDurationUs: 1.5 * US });
+    const words = proj.tracks[0].clips[0].caption!.words;
+    // Words shift back by 0.5s relative to the clip; "Hello" (ends at 1.0s
+    // shifted to 0.5s) survives, nothing starts before zero.
+    expect(words.map((w) => w.text)).toEqual(["Hello", "world"]);
+    expect(words[0].startUs).toBe(0);
+    expect(words[0].endUs).toBe(0.5 * US);
+    expect(words[1].startUs).toBe(0.5 * US);
+  });
+
+  it("H2: tail-trimming drops words beyond the new duration", () => {
+    const proj = captionProject();
+    trimClip(proj, "c1", { newDurationUs: 1 * US });
+    const words = proj.tracks[0].clips[0].caption!.words;
+    expect(words.map((w) => w.text)).toEqual(["Hello"]);
+    expect(words[0].endUs).toBe(1 * US);
+  });
+
+  it("M5: editing caption text reconciles word timings (no positional drift)", () => {
+    const words = [
+      { text: "Hello", startUs: 0, endUs: 1e6 },
+      { text: "world", startUs: 1e6, endUs: 2e6 },
+    ];
+    // Delete "Hello": "world" keeps its own timing, nothing drifts.
+    const result = reconcileCaptionWords(words, "world");
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ text: "world", startUs: 1e6, endUs: 2e6 });
+  });
+
+  it("M5: inserted words interpolate timing after the preceding word", () => {
+    const words = [{ text: "Hello", startUs: 0, endUs: 1e6 }];
+    const result = reconcileCaptionWords(words, "Hello big world");
+    expect(result).toHaveLength(3);
+    expect(result[0].startUs).toBe(0);
+    expect(result[1].startUs).toBe(1e6); // after "Hello"
+    expect(result[2].startUs).toBe(1.3e6);
   });
 });
 

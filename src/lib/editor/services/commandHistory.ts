@@ -16,6 +16,7 @@ export class CommandHistory {
   private project: EditorProject;
   private past: EditorProject[] = [];
   private future: EditorProject[] = [];
+  private lastCoalesceKey: string | undefined = undefined;
 
   constructor(project: EditorProject) {
     this.project = project;
@@ -49,13 +50,23 @@ export class CommandHistory {
     command.apply(draft);
     draft.updatedAt = Date.now();
     this.project = draft;
-    // The UNDO stack stores the state we came FROM (most recent last).
-    this.past = [...this.past.slice(-(HISTORY_LIMIT - 1)), previous];
+    // M2: back-to-back commands with the same coalesceKey (e.g. typing a
+    // caption character by character) collapse into ONE history entry —
+    // otherwise a paragraph of text evicts 50 real edits from the stack.
+    const coalesce =
+      command.coalesceKey !== undefined &&
+      command.coalesceKey === this.lastCoalesceKey;
+    if (!coalesce) {
+      // The UNDO stack stores the state we came FROM (most recent last).
+      this.past = [...this.past.slice(-(HISTORY_LIMIT - 1)), previous];
+    }
+    this.lastCoalesceKey = command.coalesceKey;
     this.future = [];
     return this.snapshot();
   }
 
   undo(): ReturnType<CommandHistory["execute"]> | null {
+    this.lastCoalesceKey = undefined;
     if (this.past.length === 0) return null;
     const previous = this.past[this.past.length - 1];
     this.future = [this.project, ...this.future.slice(0, HISTORY_LIMIT - 1)];
@@ -65,6 +76,7 @@ export class CommandHistory {
   }
 
   redo(): ReturnType<CommandHistory["execute"]> | null {
+    this.lastCoalesceKey = undefined;
     if (this.future.length === 0) return null;
     const next = this.future[0];
     this.past = [...this.past, this.project];
@@ -82,6 +94,7 @@ export class CommandHistory {
     this.project = project;
     this.past = [];
     this.future = [];
+    this.lastCoalesceKey = undefined;
   }
 
   private snapshot() {

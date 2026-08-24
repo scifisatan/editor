@@ -1,6 +1,15 @@
 /**
  * ProjectRepository — IndexedDB-backed persistence for projects and media.
  * Media files are stored as Blobs so sessions can be restored after reload.
+ *
+ * M4 invariants:
+ *  - ONE connection per session (opened lazily, reused, closed on version
+ *    changes) instead of an open/close cycle per request.
+ *  - save() writes the project AND the last-project pointer in a single
+ *    transaction across both stores, so an interrupted save can never leave
+ *    the pointer referencing a project that wasn't committed.
+ *  - L5: no JSON.parse(JSON.stringify()) round trip — IndexedDB
+ *    structured-clones values; the project model is plain data.
  */
 import type { EditorProject, MediaAsset } from "../model/types";
 
@@ -10,15 +19,10 @@ const STORE_PROJECTS = "projects";
 const STORE_MEDIA = "media";
 const STORE_META = "meta";
 
-export interface StoredMedia {
-  asset: MediaAsset;
-  file: Blob;
-  filmstrip?: string[];
-  waveform?: Float32Array;
-}
+let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  dbPromise ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -32,99 +36,146 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_META);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("IndexedDB open failed"));
+    req.onsuccess = () => {
+      const db = req.result;
+      // If another tab upgrades the schema, drop our connection so the next
+      // call reopens against the new version (basic migration path).
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error ?? new Error("IndexedDB open failed"));
+    };
+  });
+  return dbPromise;
+}
+
+/** Runs one IDB request inside a transaction and resolves with its result. */
+async function withRequest<R>(
+  storeNames: string[],
+  mode: IDBTransactionMode,
+  fn: (getStore: (name: string) => IDBObjectStore) => IDBRequest<R>,
+): Promise<R> {
+  const db = await openDb();
+  return new Promise<R>((resolve, reject) => {
+    const tx = db.transaction(storeNames, mode);
+    let request: IDBRequest<R>;
+    try {
+      request = fn((name: string) => tx.objectStore(name));
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
   });
 }
 
-async function withStore<T>(
-  storeName: string,
-  mode: IDBTransactionMode,
-  fn: (store: IDBObjectStore) => IDBRequest<T>,
-): Promise<T> {
-  const db = await openDb();
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(storeName, mode);
-      const req = fn(tx.objectStore(storeName));
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed"));
-    });
-  } finally {
-    db.close();
-  }
-}
-
-export class ProjectRepository implements ProjectRepositoryInterface {
+export class ProjectRepository {
+  /**
+   * Persists the project and the last-project pointer atomically: both
+   * writes commit (or fail) in the same transaction.
+   */
   async save(project: EditorProject): Promise<void> {
-    const plain = JSON.parse(JSON.stringify(project));
+    const plain = structuredClone(project);
     plain.updatedAt = Date.now();
-    await withStore(STORE_PROJECTS, "readwrite", (store) =>
-      store.put(plain),
-    );
-    await this.setLastProjectId(project.id);
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_PROJECTS, STORE_META], "readwrite");
+      tx.objectStore(STORE_PROJECTS).put(plain);
+      tx.objectStore(STORE_META).put(plain.id, "lastProjectId");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB save aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB save failed"));
+    });
   }
 
-  load(id: string): Promise<EditorProject | null> {
-    return withStore<EditorProject | undefined>(STORE_PROJECTS, "readonly", (store) =>
-      store.get(id),
-    ).then((p) => p ?? null);
+  async load(id: string): Promise<EditorProject | null> {
+    const project = await withRequest<EditorProject | undefined>(
+      [STORE_PROJECTS],
+      "readonly",
+      (get) => get(STORE_PROJECTS).get(id) as IDBRequest<EditorProject | undefined>,
+    );
+    return project ?? null;
   }
 
   async delete(id: string): Promise<void> {
-    await withStore(STORE_PROJECTS, "readwrite", (store) => store.delete(id));
-    if ((await this.getLastProjectId()) === id) {
-      await withStore(STORE_META, "readwrite", (store) =>
-        store.delete("lastProjectId"),
-      );
-    }
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_PROJECTS, STORE_META], "readwrite");
+      tx.objectStore(STORE_PROJECTS).delete(id);
+      // Pointer cleanup in the same transaction; it is re-derived on next
+      // load if it pointed at the deleted project.
+      tx.objectStore(STORE_META).delete("lastProjectId");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
+    });
   }
 
-  list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>> {
-    return withStore(STORE_PROJECTS, "readonly", (store) => store.getAll()).then((all) =>
-      (all as EditorProject[]).map((p) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt })),
+  async list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>> {
+    const all = await withRequest<EditorProject[]>(
+      [STORE_PROJECTS],
+      "readonly",
+      (get) => get(STORE_PROJECTS).getAll() as IDBRequest<EditorProject[]>,
     );
+    return all.map((p) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt }));
   }
 
-  setLastProjectId(id: string): Promise<void> {
-    return withStore(STORE_META, "readwrite", (store) =>
-      store.put(id, "lastProjectId"),
-    ) as unknown as Promise<void>;
+  async getLastProjectId(): Promise<string | null> {
+    const id = await withRequest<string | undefined>(
+      [STORE_META],
+      "readonly",
+      (get) => get(STORE_META).get("lastProjectId") as IDBRequest<string | undefined>,
+    );
+    return id ?? null;
   }
-
-  getLastProjectId(): Promise<string | null> {
-    return withStore<string | undefined>(STORE_META, "readonly", (store) =>
-      store.get("lastProjectId"),
-    ).then((v) => v ?? null);
-  }
-}
-
-export interface ProjectRepositoryInterface {
-  save(project: EditorProject): Promise<void>;
-  load(id: string): Promise<EditorProject | null>;
-  delete(id: string): Promise<void>;
-  list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>>;
 }
 
 // ---------------------------------------------------------------------------
 // Media repository
 // ---------------------------------------------------------------------------
 
+export interface StoredMedia {
+  asset: MediaAsset;
+  file: Blob;
+}
+
 export class MediaRepository {
   async putMedia(stored: StoredMedia): Promise<void> {
-    await withStore(STORE_MEDIA, "readwrite", (store) =>
-      store.put(stored, stored.asset.id),
-    );
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_MEDIA], "readwrite");
+      tx.objectStore(STORE_MEDIA).put(stored, stored.asset.id);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB put aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB put failed"));
+    });
   }
 
-  getMedia(assetId: string): Promise<StoredMedia | null> {
-    return withStore<StoredMedia | undefined>(STORE_MEDIA, "readonly", (store) =>
-      store.get(assetId),
-    ).then((m) => m ?? null);
+  async getMedia(assetId: string): Promise<StoredMedia | null> {
+    const media = await withRequest<StoredMedia | undefined>(
+      [STORE_MEDIA],
+      "readonly",
+      (get) => get(STORE_MEDIA).get(assetId) as IDBRequest<StoredMedia | undefined>,
+    );
+    return media ?? null;
   }
 
   async deleteMedia(assetId: string): Promise<void> {
-    await withStore(STORE_MEDIA, "readwrite", (store) => store.delete(assetId));
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_MEDIA], "readwrite");
+      tx.objectStore(STORE_MEDIA).delete(assetId);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
+    });
   }
 }
 

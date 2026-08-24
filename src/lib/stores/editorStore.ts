@@ -28,9 +28,12 @@ import { mediaLibrary } from "../editor/services/mediaLibrary";
 import { previewAudio } from "../editor/services/previewAudio";
 import {
   addClipToTrack,
+  canMergeCaptions,
+  canSplitAt,
   deleteClip as opDeleteClip,
   mergeCaptionClips as opMergeCaptions,
   moveClip as opMoveClip,
+  reconcileCaptionWords,
   splitClipAt,
   trimClip as opTrimClip,
 } from "../editor/timeline/TimelineOperations";
@@ -60,7 +63,6 @@ export interface EditorStore extends EditorUIState {
   browserSupported: boolean;
   generatingCaptions: boolean;
   captionMockNotice: boolean;
-  aiMockNotice: boolean;
 
   // --- lifecycle ---
   initialize(): Promise<void>;
@@ -147,6 +149,10 @@ export const playbackController = new PlaybackController({
     const { project, isPlaying } = useEditorStore.getState();
     if (isPlaying) void previewAudio.sync(project, us);
   },
+  // C2: the AudioContext hardware clock is the playback time source —
+  // rAF delta accumulation drifts under load and desyncs preview audio.
+  getAudioClockUs: () => previewAudio.nowUs(),
+  getFps: () => useEditorStore.getState().project.canvas.fps,
 });
 
 // ---------------------------------------------------------------------------
@@ -165,12 +171,6 @@ function scheduleAutosave(): void {
       console.warn("[autosave] failed", err);
     }
   }, 900);
-}
-
-function persistMediaAssets(project: EditorProject): void {
-  for (const asset of project.mediaAssets) {
-    void mediaLibrary.persist(asset);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +194,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   generatingCaptions: false,
   captionMockNotice: false,
-  aiMockNotice: false,
   filmstrips: {},
   waveforms: {},
 
@@ -248,9 +247,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   execute(command) {
+    // NOTE: media blobs are persisted on import/removal ONLY (mediaLibrary),
+    // never here — persisting source files on every keystroke was a 2GB-per-
+    // -10-keystrokes IndexedDB write amplification bug.
     set(history.execute(command));
     scheduleAutosave();
-    persistMediaAssets(get().project);
   },
 
   undo() {
@@ -315,6 +316,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           },
         });
 
+        // Persist the source file once, at import time.
+        void mediaLibrary.persist(asset);
         // Decode audio in the background for preview playback.
         if (asset.metadata.hasAudio) {
           void previewAudio.decodeAsset(asset.id);
@@ -374,16 +377,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   splitSelectedAtPlayhead() {
-    const { selectedClipId, playheadUs } = get();
+    const { selectedClipId, playheadUs, project } = get();
     if (!selectedClipId) return;
-    let ok = false;
+    // H3: validate BEFORE executing — execute() clears the redo stack, so
+    // the old execute-then-undo rollback destroyed redo history on failure.
+    if (!canSplitAt(project, selectedClipId, playheadUs)) {
+      get().showToast("Move the playhead inside the selected clip to split it.");
+      return;
+    }
     get().execute({
       label: "Split clip",
       apply(draft) {
-        ok = !!splitClipAt(draft, selectedClipId, playheadUs);
+        splitClipAt(draft, selectedClipId, playheadUs);
       },
     });
-    if (!ok) get().undo(); // no-op command — roll back history entry
   },
 
   deleteClipById(clipId) {
@@ -415,22 +422,28 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   mergeSelectedCaptions(clipAId, clipBId) {
-    let ok = false;
+    if (!canMergeCaptions(get().project, clipAId, clipBId)) return;
     get().execute({
       label: "Merge captions",
       apply(draft) {
-        ok = opMergeCaptions(draft, clipAId, clipBId);
+        opMergeCaptions(draft, clipAId, clipBId);
       },
     });
-    if (!ok) get().undo();
   },
 
   updateCaptionText(clipId, text) {
     get().execute({
       label: "Edit caption",
+      coalesceKey: `caption-text:${clipId}`,
       apply(draft) {
         const found = findClip(draft, clipId);
-        if (found?.clip.caption) found.clip.caption.text = text;
+        if (!found?.clip.caption) return;
+        found.clip.caption.text = text;
+        // M5: re-tokenized text must not inherit stale positional timings.
+        found.clip.caption.words = reconcileCaptionWords(
+          found.clip.caption.words,
+          text,
+        );
       },
     });
   },
@@ -438,6 +451,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   updateOverlay(clipId, patch) {
     get().execute({
       label: "Edit overlay",
+      coalesceKey: `overlay:${clipId}`,
       apply(draft) {
         const found = findClip(draft, clipId);
         if (found?.clip.overlay) Object.assign(found.clip.overlay, patch);
@@ -448,6 +462,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   updateOverlayStyle(clipId, patch) {
     get().execute({
       label: "Style overlay",
+      coalesceKey: `overlay-style:${clipId}`,
       apply(draft) {
         const found = findClip(draft, clipId);
         if (found?.clip.overlay) Object.assign(found.clip.overlay.style, patch);
@@ -514,7 +529,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
               durationUs: Math.max(200_000, segment.endUs - segment.startUs),
               caption: {
                 text: segment.text,
-                words: (segment.words ?? []).map((w) => ({ ...w })),
+                // Word timings are CLIP-RELATIVE to the caption clip start.
+                words: (segment.words ?? []).map((w) => ({
+                  text: w.text,
+                  startUs: Math.max(0, w.startUs - segment.startUs),
+                  endUs: Math.max(0, w.endUs - segment.startUs),
+                })),
               },
             });
           }
@@ -583,7 +603,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           durationUs: ctaDur,
           overlay,
         });
-        draft.ctaOverlayIds = [];
       },
     });
   },
@@ -596,7 +615,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         count: 5,
         ...input,
       });
-      set({ aiMockNotice: true });
       return suggestions;
     } catch (err) {
       console.error("[hooks] failed", err);
@@ -614,7 +632,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         transcript,
         count: 4,
       });
-      set({ aiMockNotice: true });
       return suggestions;
     } catch (err) {
       console.error("[cta] failed", err);
@@ -656,7 +673,8 @@ async function hydrateFromSaved(
   const { assets, filmstrips, waveforms } =
     await mediaLibrary.restoreAssets(saved.mediaAssets);
 
-  history.reset({ ...saved, mediaAssets: assets });
+  const restored = migrateWordTimings({ ...saved, mediaAssets: assets });
+  history.reset(restored);
   set({
     project: history.current,
     past: [],
@@ -690,6 +708,31 @@ async function enrichAsset(
   } catch (err) {
     console.warn("[enrich] failed", asset.name, err);
   }
+}
+
+/**
+ * One-time migration: projects saved before H2 stored caption word timings
+ * in ABSOLUTE timeline time. Convert to clip-relative on restore. Heuristic:
+ * with the old encoding the first word starts at/after the clip start; with
+ * the new encoding it's always < clip.durationUs (and equal when clip
+ * starts at 0, where both encodings coincide).
+ */
+function migrateWordTimings(project: EditorProject): EditorProject {
+  for (const track of project.tracks) {
+    if (track.type !== "caption") continue;
+    for (const clip of track.clips) {
+      const cap = clip.caption;
+      if (!cap || cap.words.length === 0) continue;
+      if (cap.words[0].startUs >= clip.startUs && clip.startUs > 0) {
+        cap.words = cap.words.map((w) => ({
+          ...w,
+          startUs: Math.max(0, w.startUs - clip.startUs),
+          endUs: Math.max(0, w.endUs - clip.startUs),
+        }));
+      }
+    }
+  }
+  return project;
 }
 
 function transcriptOf(project: EditorProject): string | undefined {

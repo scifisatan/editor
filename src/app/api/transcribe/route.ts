@@ -9,6 +9,9 @@
  * The editor UI is agnostic of which path is taken.
  */
 import { NextRequest, NextResponse } from "next/server";
+import { bodyTooLarge, clientKey, rateLimit } from "../_rateLimit";
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB of audio is plenty for shorts
 
 const US = 1_000_000;
 
@@ -29,6 +32,21 @@ interface SegmentOut {
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
+  // M3: unauthenticated proxy to a billed vendor — cap size and rate.
+  if (bodyTooLarge(req, MAX_UPLOAD_BYTES)) {
+    return NextResponse.json(
+      { error: "Audio too large (max 25 MB)" },
+      { status: 413 },
+    );
+  }
+  const limiter = rateLimit(`transcribe:${clientKey(req)}`, 10, 60_000);
+  if (!limiter.ok) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      { status: 429, headers: { "Retry-After": String(limiter.retryAfterSec) } },
+    );
+  }
+
   try {
     const form = await req.formData();
     const durationUs = Number(form.get("durationUs") ?? 0) || 30_000_000;

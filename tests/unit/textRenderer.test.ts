@@ -61,7 +61,6 @@ describe("drawCaption — layout", () => {
     const text = Array.from({ length: 20 }, (_, i) => `word${i}aaaa`).join(" ");
     drawCaption(ctx, W, H, text, undefined, baseStyle, {
       localTimeUs: 0,
-      absoluteTimeUs: 0,
       positionY: 0.85,
     });
     const fills = calls.filter((c) => c.op === "fillText");
@@ -77,7 +76,6 @@ describe("drawCaption — layout", () => {
     const { ctx, calls } = makeFakeCtx();
     drawCaption(ctx, W, H, "hello", undefined, { ...baseStyle, textTransform: "uppercase" }, {
       localTimeUs: 0,
-      absoluteTimeUs: 0,
     });
     expect(calls.some((c) => c.op === "fillText" && c.args[0] === "HELLO")).toBe(true);
   });
@@ -86,7 +84,6 @@ describe("drawCaption — layout", () => {
     const { ctx, calls } = makeFakeCtx();
     drawCaption(ctx, W, H, "hello", undefined, { ...baseStyle, strokeColor: "#000", strokeWidth: 4 }, {
       localTimeUs: 0,
-      absoluteTimeUs: 0,
     });
     const strokeIdx = calls.findIndex((c) => c.op === "strokeText");
     const fillIdx = calls.findIndex((c) => c.op === "fillText");
@@ -98,7 +95,6 @@ describe("drawCaption — layout", () => {
     const { ctx, calls } = makeFakeCtx();
     drawCaption(ctx, W, H, "hello", undefined, baseStyle, {
       localTimeUs: 75_000, // halfway through fade
-      absoluteTimeUs: 0,
     });
     // globalAlpha is scaled on the ctx state — verify via the recorded alpha effect:
     // our fake records globalAlpha at fill time through the state object.
@@ -117,7 +113,6 @@ describe("drawCaption — word highlighting", () => {
     const { ctx, calls } = makeFakeCtx();
     drawCaption(ctx, W, H, "one two three", words, style, {
       localTimeUs: nowUs,
-      absoluteTimeUs: nowUs,
     });
     return calls
       .filter((c) => c.op === "fillText")

@@ -6,6 +6,7 @@
  *   results feel contextual during development.
  */
 import { NextRequest, NextResponse } from "next/server";
+import { bodyTooLarge, clientKey, rateLimit } from "../_rateLimit";
 
 export const runtime = "nodejs";
 
@@ -70,6 +71,18 @@ const MOCK_CTAS: Record<string, string[]> = {
 };
 
 export async function POST(req: NextRequest) {
+  // M3: cap request size and rate-limit the billed-vendor proxy.
+  if (bodyTooLarge(req, 1024 * 1024)) {
+    return NextResponse.json({ error: "Request too large" }, { status: 413 });
+  }
+  const limiter = rateLimit(`ai:${clientKey(req)}`, 30, 60_000);
+  if (!limiter.ok) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      { status: 429, headers: { "Retry-After": String(limiter.retryAfterSec) } },
+    );
+  }
+
   let body: Body;
   try {
     body = (await req.json()) as Body;

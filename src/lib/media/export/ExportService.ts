@@ -100,9 +100,8 @@ export class ExportService {
       worker.addEventListener("message", onMessage);
       worker.addEventListener("error", onError);
 
-      // Serialize project (plain JSON-safe object) and transfer files.
-      const plainProject = JSON.parse(JSON.stringify(project));
-      worker.postMessage({ type: "export", project: plainProject, files, settings });
+      // postMessage structured-clones; the project is plain JSON-safe data.
+      worker.postMessage({ type: "export", project, files, settings });
     });
   }
 
@@ -115,5 +114,3 @@ export class ExportService {
     this.worker = null;
   }
 }
-
-export const exportService = new ExportService();

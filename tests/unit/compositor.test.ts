@@ -85,8 +85,6 @@ function makeProject(tracks: EditorProject["tracks"]): EditorProject {
         textTransform: "uppercase",
       },
     ],
-    hookOverlayIds: [],
-    ctaOverlayIds: [],
   } as EditorProject;
 }
 

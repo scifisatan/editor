@@ -13,6 +13,10 @@ export interface PlaybackHost {
   setIsPlaying(playing: boolean): void;
   /** Called on explicit seeks (scrub, frame-step) — used to re-sync audio. */
   onSeek?(us: number): void;
+  /** AudioContext hardware clock (µs) while running; null = no audio clock. */
+  getAudioClockUs?(): number | null;
+  /** Project frame rate, for frame stepping. */
+  getFps?(): number;
 }
 
 export class PlaybackController {
@@ -25,6 +29,9 @@ export class PlaybackController {
     this.host = host;
   }
 
+  private anchorPlayheadUs = 0;
+  private anchorAudioUs: number | null = null;
+
   play(): void {
     if (this.playing) return;
     // Restart from beginning when at end.
@@ -33,12 +40,28 @@ export class PlaybackController {
     }
     this.playing = true;
     this.lastTimestampMs = performance.now();
+    // C2: anchor the playhead to the AudioContext hardware clock when one is
+    // available, so preview timing matches the audible audio and the export.
+    this.anchorPlayheadUs = this.host.getPlayheadUs();
+    this.anchorAudioUs = this.host.getAudioClockUs?.() ?? null;
     this.host.setIsPlaying(true);
     const tick = (tsMs: number) => {
       if (!this.playing) return;
       const dtMs = tsMs - this.lastTimestampMs;
       this.lastTimestampMs = tsMs;
-      const next = this.host.getPlayheadUs() + Math.round(dtMs * 1000);
+      let next: number;
+      const audioNow = this.host.getAudioClockUs?.() ?? null;
+      if (audioNow !== null && this.anchorAudioUs === null) {
+        // Audio clock became available mid-playback (first play resumes the
+        // context asynchronously) — adopt it from the current position.
+        this.anchorPlayheadUs = this.host.getPlayheadUs();
+        this.anchorAudioUs = audioNow;
+      }
+      if (this.anchorAudioUs !== null && audioNow !== null) {
+        next = this.anchorPlayheadUs + (audioNow - this.anchorAudioUs);
+      } else {
+        next = this.host.getPlayheadUs() + Math.round(dtMs * 1000);
+      }
       const duration = this.host.getDurationUs();
       if (next >= duration) {
         this.host.setPlayheadUs(duration);
@@ -75,7 +98,7 @@ export class PlaybackController {
 
   stepFrames(n: number): void {
     this.pause();
-    const fps = 30;
+    const fps = this.host.getFps?.() ?? 30;
     const stepUs = Math.round(1_000_000 / fps);    const next = this.host.getPlayheadUs() + n * stepUs;
     this.seekTo(Math.min(this.host.getDurationUs(), Math.max(0, next)));
   }

@@ -21,6 +21,13 @@ export type FrameResolver = (
 export interface RenderOptions {
   /** Frame resolver for video content. */
   resolveFrame: FrameResolver;
+  /**
+   * Disposes a resolved bitmap after it has been painted. Hosts that cache
+   * bitmaps (preview LRU) omit this; stateless hosts (export worker) close
+   * the bitmap to release native memory. Without it, the export worker leaks
+   * one full-resolution bitmap per composited frame.
+   */
+  releaseFrame?: (bitmap: ImageBitmap) => void;
   /** Optional selection highlight (preview only). */
   selectedClipId?: string;
 }
@@ -82,6 +89,8 @@ export async function renderProject(
     applyClipTransform(ctx, width, height, item.clip.transform);
     drawImageCover(ctx, bitmap, width, height);
     ctx.restore();
+    // Ownership boundary: hand the frame back to the host once painted.
+    options.releaseFrame?.(bitmap);
   });
 
   // --- Captions ---
@@ -99,7 +108,6 @@ export async function renderProject(
       style,
       {
         localTimeUs: item.localTimeUs,
-        absoluteTimeUs: timeUs,
         positionY: style?.positionY ?? 0.85,
       },
     );
@@ -129,28 +137,4 @@ function applyClipTransform(
   ctx.globalAlpha *= Math.min(1, Math.max(0, transform.opacity));
 }
 
-/**
- * Draws an audio waveform into a 2D context (timeline UI helper).
- */
-export function drawWaveform(
-  ctx: CanvasRenderingContext2D,
-  peaks: Float32Array,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  color: string,
-): void {
-  ctx.save();
-  ctx.fillStyle = color;
-  const barWidth = 2;
-  const gap = 1;
-  const total = peaks.length;
-  for (let px = 0; px < w; px += barWidth + gap) {
-    const bin = Math.floor((px / w) * total);
-    const v = peaks[bin] ?? 0;
-    const bh = Math.max(2, v * h);
-    ctx.fillRect(x + px, y + (h - bh) / 2, barWidth, bh);
-  }
-  ctx.restore();
-}
+

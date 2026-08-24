@@ -23,8 +23,6 @@ function project(name: string): EditorProject {
     mediaAssets: [],
     captionStyleId: "x",
     captionStyles: [],
-    hookOverlayIds: [],
-    ctaOverlayIds: [],
   };
 }
 

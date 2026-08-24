@@ -103,6 +103,17 @@ export class PreviewAudioController {
     this.stopSources();
   }
 
+  /**
+   * The AudioContext hardware clock in microseconds, while running. This —
+   * not accumulated rAF deltas — is the authoritative playback clock (C2):
+   * preview timing then matches the audio the user hears and the exported
+   * result, even under load.
+   */
+  nowUs(): number | null {
+    if (!this.ctx || this.ctx.state !== "running") return null;
+    return Math.round(this.ctx.currentTime * 1e6);
+  }
+
   /** Drops decoded buffers (e.g. asset removed). */
   forgetAsset(assetId: string): void {
     this.buffers.delete(assetId);

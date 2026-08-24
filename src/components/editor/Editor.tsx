@@ -26,6 +26,14 @@ export default function Editor() {
       if (isTypingTarget(e.target)) return;
       const store = useEditorStore.getState();
 
+      // L3: bind the shortcuts the header buttons advertise.
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) store.redo();
+        else store.undo();
+        return;
+      }
+
       switch (e.key) {
         case " ":
           e.preventDefault();

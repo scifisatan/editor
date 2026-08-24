@@ -241,7 +241,12 @@ async function runExport(
       return;
     }
     const tsUs = i * frameDurationUs;
-    await renderProject(ctx, exportProject, tsUs, { resolveFrame });
+    await renderProject(ctx, exportProject, tsUs, {
+      resolveFrame,
+      // C3: the worker has no bitmap cache — without this, every composited
+      // frame leaks a full-resolution decoded bitmap for the whole export.
+      releaseFrame: (bitmap) => bitmap.close(),
+    });
 
     const sample = new VideoSample(canvas, {
       timestamp: tsUs / 1_000_000,
