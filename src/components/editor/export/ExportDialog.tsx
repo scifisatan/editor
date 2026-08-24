@@ -9,18 +9,33 @@ import {
 import type { ExportProgress } from "@/lib/media/export/ExportService";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { CANVAS_PRESETS } from "@/lib/editor/model/defaults";
+import { Button, ChoiceCard, IconButton, Notice, SectionLabel, cx } from "@/components/ui";
+import {
+  IconAlert,
+  IconCheck,
+  IconClose,
+  IconDownload,
+  IconExport,
+} from "@/components/icons";
 
 interface Props {
   onClose: () => void;
 }
 
 const RESOLUTIONS = [
-  { id: "720", label: "720p" },
-  { id: "1080", label: "1080p" },
+  { id: "720", label: "720p", sub: "Fast" },
+  { id: "1080", label: "1080p", sub: "Sharp" },
 ] as const;
 
-const FRAMERATES = [30, 60] as const;
-const QUALITIES = ["standard", "high"] as const;
+const FRAMERATES = [
+  { id: 30, label: "30 FPS", sub: "Standard" },
+  { id: 60, label: "60 FPS", sub: "Smooth" },
+] as const;
+
+const QUALITIES = [
+  { id: "standard", label: "Standard", sub: "Smaller file" },
+  { id: "high", label: "High", sub: "Best detail" },
+] as const;
 
 export default function ExportDialog({ onClose }: Props) {
   const project = useEditorStore((s) => s.project);
@@ -47,6 +62,19 @@ export default function ExportDialog({ onClose }: Props) {
 
   // Cancel on unmount.
   useEffect(() => () => exportServiceInstance.terminate(), []);
+
+  // Escape closes the dialog — but never mid-render, where it would silently
+  // discard work in progress.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && phase !== "running") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, phase]);
 
   const durationUs = projectDurationUs(project);
   const totalFrames =
@@ -93,105 +121,158 @@ export default function ExportDialog({ onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[3px] animate-fade-in"
+      onClick={() => phase !== "running" && onClose()}
     >
       <div
-        className="w-[420px] bg-[var(--panel)] border border-[var(--border)] rounded-2xl shadow-2xl p-6"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Export video"
+        className="w-[420px] rounded-xl border border-line bg-surface-1 p-5 shadow-e3 animate-pop-in edge-light"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between mb-5">
-          <h2 className="text-base font-bold">
-            {phase === "done" ? "Export complete" : "Export Video"}
-          </h2>
-          <button
-            onClick={onClose}
-            className="text-[var(--text-dim)] hover:text-white text-sm w-7 h-7 rounded-md hover:bg-white/10"
+        <header className="mb-5 flex items-center gap-2.5">
+          <span
+            className={cx(
+              "flex h-8 w-8 items-center justify-center rounded-md",
+              phase === "done"
+                ? "bg-success-soft text-success"
+                : phase === "error"
+                  ? "bg-danger-soft text-danger"
+                  : "bg-surface-3 text-ink-muted",
+            )}
           >
-            ✕
-          </button>
-        </div>
+            {phase === "done" ? (
+              <IconCheck size={16} />
+            ) : phase === "error" ? (
+              <IconAlert size={16} />
+            ) : (
+              <IconExport size={16} />
+            )}
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold tracking-[-0.01em] text-ink">
+              {phase === "done"
+                ? "Export complete"
+                : phase === "running"
+                  ? "Rendering"
+                  : phase === "error"
+                    ? "Export failed"
+                    : "Export video"}
+            </h2>
+            <p className="truncate font-mono text-2xs text-ink-faint">
+              {project.name}.{resultExt}
+            </p>
+          </div>
+          <IconButton
+            label="Close"
+            icon={<IconClose size={15} />}
+            size="sm"
+            onClick={onClose}
+            disabled={phase === "running"}
+            tooltipSide="top"
+          />
+        </header>
 
         {phase === "settings" && (
-          <>
-            <Section label="Resolution">
-              <ChoiceRow
-                options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.label }))}
+          <div className="space-y-4">
+            <section>
+              <SectionLabel
+                trailing={
+                  <span className="font-mono text-2xs tabular-nums text-ink-faint">
+                    {dims.width}×{dims.height}
+                  </span>
+                }
+              >
+                Resolution
+              </SectionLabel>
+              <OptionGrid
+                options={RESOLUTIONS.map((r) => ({ value: r.id, label: r.label, sub: r.sub }))}
                 value={resolution}
                 onChange={(v) => setResolution(v as "720" | "1080")}
               />
-              <p className="text-[10px] text-[var(--text-dim)] mt-1.5 font-mono">
-                {dims.width} × {dims.height} · {project.aspectRatio}
-              </p>
-            </Section>
+            </section>
 
-            <Section label="Frame rate">
-              <ChoiceRow
-                options={FRAMERATES.map((f) => ({ value: String(f), label: `${f} FPS` }))}
+            <section>
+              <SectionLabel>Frame rate</SectionLabel>
+              <OptionGrid
+                options={FRAMERATES.map((f) => ({
+                  value: String(f.id),
+                  label: f.label,
+                  sub: f.sub,
+                }))}
                 value={String(fps)}
                 onChange={(v) => setFps(Number(v) as 30 | 60)}
               />
-            </Section>
+            </section>
 
-            <Section label="Quality">
-              <ChoiceRow
-                options={QUALITIES.map((q) => ({
-                  value: q,
-                  label: q === "standard" ? "Standard" : "High",
-                }))}
+            <section>
+              <SectionLabel>Quality</SectionLabel>
+              <OptionGrid
+                options={QUALITIES.map((q) => ({ value: q.id, label: q.label, sub: q.sub }))}
                 value={quality}
                 onChange={(v) => setQuality(v as "standard" | "high")}
               />
-            </Section>
+            </section>
 
-            <button
+            <Button
+              variant="primary"
+              size="lg"
+              block
+              icon={<IconExport size={15} />}
               onClick={() => void startExport()}
-              className="w-full btn-accent rounded-xl py-3 text-sm font-bold mt-4"
             >
-              Export · {(durationUs / 1e6).toFixed(1)}s · ~{totalFrames} frames
-            </button>
-          </>
+              Export {(durationUs / 1e6).toFixed(1)}s · ~{totalFrames} frames
+            </Button>
+          </div>
         )}
 
         {phase === "running" && (
           <div className="space-y-4">
-            <div className="h-3 rounded-full bg-black/50 overflow-hidden">
+            <div className="flex items-baseline justify-between">
+              <span className="font-mono text-2xl font-semibold tabular-nums text-ink">
+                {Math.round(ratio * 100)}
+                <span className="text-base text-ink-faint">%</span>
+              </span>
+              <span className="text-2xs text-ink-muted">
+                {progress?.phase === "audio"
+                  ? "Encoding audio…"
+                  : `Frame ${progress?.frameIndex ?? 0} / ${totalFrames}`}
+              </span>
+            </div>
+
+            <div className="h-1.5 overflow-hidden rounded-full bg-surface-3">
               <div
-                className="h-full btn-accent transition-all duration-200"
+                className="h-full rounded-full bg-accent transition-[width] duration-200 ease-out"
                 style={{ width: `${ratio * 100}%` }}
               />
             </div>
-            <div className="flex items-baseline justify-between text-xs">
-              <span className="font-mono tabular-nums">{Math.round(ratio * 100)}%</span>
-              <span className="text-[var(--text-dim)]">
-                {progress?.phase === "audio"
-                  ? "Encoding audio…"
-                  : `Rendering frame ${progress?.frameIndex ?? 0} / ${totalFrames}`}
+
+            <div className="flex items-center justify-between text-2xs">
+              <span className="text-ink-faint">Container</span>
+              <span className="font-mono text-ink-muted">
+                {formatLabel || "detecting…"}
               </span>
             </div>
-            <p className="text-[10px] text-[var(--text-dim)]">
-              Format: <span className="text-white">{formatLabel || "detecting…"}</span>
-            </p>
-            <button
-              onClick={() => exportServiceInstance.cancel()}
-              className="w-full rounded-xl py-2.5 text-sm font-semibold border border-[var(--border)] text-[var(--danger)] hover:bg-[var(--danger)]/10"
-            >
+
+            <Button variant="danger" size="md" block onClick={() => exportServiceInstance.cancel()}>
               Cancel export
-            </button>
+            </Button>
           </div>
         )}
 
         {phase === "done" && (
-          <div className="space-y-4 text-center">
-            <div className="text-4xl">🎉</div>
-            <p className="text-xs text-[var(--text-dim)]">
-              Rendered with <span className="text-white">{formatLabel}</span>
-            </p>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between rounded-md border border-line bg-surface-2 px-3 py-2.5 text-2xs">
+              <span className="text-ink-faint">Rendered with</span>
+              <span className="font-mono text-ink">{formatLabel}</span>
+            </div>
             <a
               href={resultUrl ?? "#"}
               download={`${project.name.replace(/\s+/g, "-").toLowerCase()}.${resultExt}`}
-              className="block w-full btn-accent rounded-xl py-3 text-sm font-bold"
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent text-sm font-medium text-accent-fg shadow-e1 transition-colors hover:bg-accent-hover active:bg-accent-press"
             >
+              <IconDownload size={16} />
               Download .{resultExt.toUpperCase()}
             </a>
           </div>
@@ -199,15 +280,12 @@ export default function ExportDialog({ onClose }: Props) {
 
         {phase === "error" && (
           <div className="space-y-4">
-            <p className="text-xs text-[#ff8a80] bg-[#3b1010] border border-[#5c1a1a] rounded-lg px-3 py-2.5 leading-relaxed">
+            <Notice tone="danger" icon={<IconAlert size={13} />}>
               {error}
-            </p>
-            <button
-              onClick={() => setPhase("settings")}
-              className="w-full rounded-xl py-2.5 text-sm font-semibold border border-[var(--border)] text-white hover:bg-white/10"
-            >
+            </Notice>
+            <Button size="md" block onClick={() => setPhase("settings")}>
               Back to settings
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -215,40 +293,27 @@ export default function ExportDialog({ onClose }: Props) {
   );
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="mb-4">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)] mb-2">
-        {label}
-      </h3>
-      {children}
-    </div>
-  );
-}
-
-function ChoiceRow({
+function OptionGrid({
   options,
   value,
   onChange,
 }: {
-  options: Array<{ value: string; label: string }>;
+  options: Array<{ value: string; label: string; sub: string }>;
   value: string;
   onChange: (value: string) => void;
 }) {
   return (
     <div className="grid grid-cols-2 gap-1.5">
       {options.map((o) => (
-        <button
+        <ChoiceCard
           key={o.value}
+          selected={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`text-xs rounded-lg px-3 py-2 border transition-colors ${
-            value === o.value
-              ? "border-[var(--accent)] bg-[var(--accent-soft)] text-white font-semibold"
-              : "border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:border-white/25"
-          }`}
+          className="text-left"
         >
-          {o.label}
-        </button>
+          <span className="block text-xs font-semibold text-ink">{o.label}</span>
+          <span className="mt-0.5 block text-2xs font-normal text-ink-faint">{o.sub}</span>
+        </ChoiceCard>
       ))}
     </div>
   );

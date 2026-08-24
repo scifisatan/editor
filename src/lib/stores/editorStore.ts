@@ -104,6 +104,8 @@ export interface EditorStore extends EditorUIState {
   updateCaptionText(clipId: string, text: string): void;
   updateOverlay(clipId: string, patch: Partial<TextOverlayData>): void;
   updateOverlayStyle(clipId: string, patch: Partial<TextStyle>): void;
+  /** Linear playback gain for an audio clip (1 = unity, 0 = silent). */
+  setClipGain(clipId: string, gain: number): void;
 
   // --- captions ---
   generateCaptions(language?: string): Promise<void>;
@@ -466,6 +468,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       apply(draft) {
         const found = findClip(draft, clipId);
         if (found?.clip.overlay) Object.assign(found.clip.overlay.style, patch);
+      },
+    });
+  },
+
+  setClipGain(clipId, gain) {
+    get().execute({
+      label: "Adjust clip volume",
+      apply(draft) {
+        const found = findClip(draft, clipId);
+        // Clamp rather than trust the caller: gain reaches the Web Audio graph
+        // and the export mixer, where a negative value inverts phase.
+        if (found) found.clip.gain = Math.max(0, Math.min(2, gain));
       },
     });
   },

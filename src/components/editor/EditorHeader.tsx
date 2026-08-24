@@ -1,14 +1,24 @@
 "use client";
 
+import { useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import ExportDialog from "./export/ExportDialog";
-import { useState } from "react";
 import type { AspectRatioId } from "@/lib/editor/model/types";
+import { Logo } from "@/components/brand/Logo";
+import { Button, IconButton, Segmented, Tooltip } from "@/components/ui";
+import {
+  IconExport,
+  IconRatioLandscape,
+  IconRatioPortrait,
+  IconRatioSquare,
+  IconRedo,
+  IconUndo,
+} from "@/components/icons";
 
-const ASPECTS: Array<{ id: AspectRatioId; label: string }> = [
-  { id: "9:16", label: "9:16" },
-  { id: "1:1", label: "1:1" },
-  { id: "16:9", label: "16:9" },
+const ASPECTS: Array<{ value: AspectRatioId; icon: React.ReactNode; title: string }> = [
+  { value: "9:16", icon: <IconRatioPortrait size={14} />, title: "Vertical 9:16" },
+  { value: "1:1", icon: <IconRatioSquare size={14} />, title: "Square 1:1" },
+  { value: "16:9", icon: <IconRatioLandscape size={14} />, title: "Landscape 16:9" },
 ];
 
 export default function EditorHeader() {
@@ -22,62 +32,67 @@ export default function EditorHeader() {
   const [showExport, setShowExport] = useState(false);
 
   return (
-    <header className="h-14 flex items-center gap-4 px-4 border-b border-[var(--border)] bg-[var(--panel)] shrink-0 z-20">
-      <div className="flex items-center gap-2.5">
-        <div className="w-7 h-7 rounded-lg btn-accent flex items-center justify-center text-[13px] font-black">
-          ▶
-        </div>
-        <span className="font-bold tracking-tight text-sm">Reelcut</span>
-      </div>
+    <header className="relative z-20 flex h-[52px] shrink-0 items-center gap-3 border-b border-line-subtle bg-surface-1 px-3 edge-light">
+      <Logo />
+
+      <div className="mx-1 h-5 w-px bg-line-subtle" />
 
       <input
-        className="bg-transparent hover:bg-[var(--panel-2)] focus:bg-[var(--panel-2)] rounded-md px-2.5 py-1.5 text-sm font-medium outline-none w-56 transition-colors"
+        className="w-56 rounded-sm bg-transparent px-2.5 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-ink outline-none transition-colors hover:bg-surface-2 focus:bg-surface-2 focus:ring-1 focus:ring-accent-line"
         value={project.name}
         onChange={(e) => renameProject(e.target.value)}
         aria-label="Project name"
+        spellCheck={false}
       />
 
-      <div className="flex items-center gap-1 ml-2 p-0.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
-        {ASPECTS.map((a) => (
-          <button
-            key={a.id}
-            onClick={() => setAspectRatio(a.id)}
-            className={`px-2.5 py-1 text-xs rounded-md font-medium transition-colors ${
-              project.aspectRatio === a.id
-                ? "bg-white/10 text-white"
-                : "text-[var(--text-dim)] hover:text-white"
-            }`}
-          >
-            {a.label}
-          </button>
-        ))}
-      </div>
+      <Segmented
+        size="sm"
+        value={project.aspectRatio}
+        onChange={setAspectRatio}
+        options={ASPECTS.map((a) => ({
+          value: a.value,
+          title: a.title,
+          label: (
+            <>
+              {a.icon}
+              <span className="font-mono text-[10px] tabular-nums">{a.value}</span>
+            </>
+          ),
+        }))}
+      />
 
       <div className="flex-1" />
 
-      <button
-        onClick={undo}
-        disabled={!canUndo}
-        title="Undo (⌘Z)"
-        className="w-8 h-8 rounded-md text-[var(--text-dim)] hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent flex items-center justify-center transition-colors"
-      >
-        ↩
-      </button>
-      <button
-        onClick={redo}
-        disabled={!canRedo}
-        title="Redo (⌘⇧Z)"
-        className="w-8 h-8 -ml-3 rounded-md text-[var(--text-dim)] hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent flex items-center justify-center transition-colors"
-      >
-        ↪
-      </button>
+      <div className="flex items-center gap-0.5">
+        <IconButton
+          label="Undo  ⌘Z"
+          icon={<IconUndo size={16} />}
+          onClick={undo}
+          disabled={!canUndo}
+          size="sm"
+        />
+        <IconButton
+          label="Redo  ⇧⌘Z"
+          icon={<IconRedo size={16} />}
+          onClick={redo}
+          disabled={!canRedo}
+          size="sm"
+        />
+      </div>
 
-      <button
-        onClick={() => setShowExport(true)}
-        className="btn-accent px-4 py-1.5 rounded-lg text-sm font-semibold transition-all"
-      >
-        Export
-      </button>
+      <div className="mx-1 h-5 w-px bg-line-subtle" />
+
+      <Tooltip label="Render and download" side="bottom">
+        <Button
+          variant="primary"
+          size="sm"
+          className="px-3"
+          icon={<IconExport size={14} />}
+          onClick={() => setShowExport(true)}
+        >
+          Export
+        </Button>
+      </Tooltip>
 
       {showExport && <ExportDialog onClose={() => setShowExport(false)} />}
     </header>

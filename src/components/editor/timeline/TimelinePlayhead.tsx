@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
+import { RULER_HEIGHT } from "./trackTheme";
 
 /**
  * The playhead line spanning ruler + all track rows.
@@ -34,13 +35,14 @@ export default function TimelinePlayhead({
   return (
     <div
       ref={lineRef}
-      className="absolute top-0 w-px bg-white z-20 pointer-events-none"
-      style={{ left: playheadUs * pxPerUs }}
+      className="pointer-events-none absolute top-0 z-20 w-px bg-accent"
+      style={{ left: playheadUs * pxPerUs, boxShadow: "0 0 6px var(--accent-glow)" }}
     >
-      {/* Handle */}
+      {/* Handle — a flag sitting in the ruler band. */}
       <div
-        className="absolute -top-0 -translate-x-1/2 w-4 h-4 rounded-b-md bg-white cursor-ew-resize pointer-events-auto"
+        className="pointer-events-auto absolute top-0 left-1/2 flex w-[13px] -translate-x-1/2 cursor-ew-resize items-start justify-center rounded-b-[4px] bg-accent shadow-e1"
         title="Drag to scrub"
+        style={{ height: RULER_HEIGHT - 12 }}
         onPointerDown={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -58,7 +60,11 @@ export default function TimelinePlayhead({
           window.addEventListener("pointerup", onUp);
         }}
       >
-        <div className="w-1 h-1 bg-black rounded-full absolute left-1/2 top-1.5 -translate-x-1/2" />
+        {/* Grip ridges so the handle reads as draggable. */}
+        <span className="mt-[5px] flex gap-[2px]">
+          <span className="h-[7px] w-px rounded-full bg-white/55" />
+          <span className="h-[7px] w-px rounded-full bg-white/55" />
+        </span>
       </div>
     </div>
   );

@@ -1,6 +1,17 @@
 "use client";
 
 import { useEditorStore } from "@/lib/stores/editorStore";
+import {
+  Button,
+  ColorWell,
+  Field,
+  NumberInput,
+  Select,
+  TextArea,
+  Tooltip,
+  cx,
+} from "@/components/ui";
+import { IconAlignFrame, IconBox, IconOutline, IconTrash, IconType } from "@/components/icons";
 
 const FONT_FAMILIES = [
   { value: "'Inter', 'Helvetica Neue', Arial, sans-serif", label: "Inter / Sans" },
@@ -8,6 +19,12 @@ const FONT_FAMILIES = [
   { value: "Georgia, serif", label: "Georgia" },
   { value: "'Courier New', monospace", label: "Monospace" },
 ];
+
+const ALIGNMENTS = [
+  { key: "top", y: 0.12, label: "Top third" },
+  { key: "center", y: 0.5, label: "Centre" },
+  { key: "bottom", y: 0.85, label: "Lower third" },
+] as const;
 
 export default function CaptionInspector({ clipId }: { clipId: string }) {
   const project = useEditorStore((s) => s.project);
@@ -23,25 +40,30 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
   if (!clip?.caption) return null;
 
   const style = project.captionStyles.find((s) => s.id === project.captionStyleId);
+  const positionY = style?.positionY ?? 0.85;
 
   return (
-    <div className="space-y-3 border border-[var(--border)] rounded-xl p-3.5 bg-[var(--panel-2)]">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-        Caption Inspector
-      </h3>
+    <section className="space-y-3.5 rounded-lg border border-line bg-surface-2 p-3.5">
+      <header className="flex items-center gap-2">
+        <span className="flex h-6 w-6 items-center justify-center rounded-[7px] bg-surface-3 text-track-caption">
+          <IconType size={13} />
+        </span>
+        <h3 className="text-2xs font-semibold uppercase tracking-[0.09em] text-ink-muted">
+          Caption inspector
+        </h3>
+      </header>
 
-      <textarea
+      <TextArea
         value={clip.caption.text}
         onChange={(e) => updateCaptionText(clipId, e.target.value)}
         rows={2}
-        className="w-full bg-black/40 border border-[var(--border)] rounded-lg px-3 py-2 text-sm outline-none focus:border-[var(--accent)] resize-none"
+        className="text-[13px]"
+        aria-label="Caption text"
       />
 
       <div className="grid grid-cols-2 gap-2">
-        <label className="text-[10px] text-[var(--text-dim)] space-y-1">
-          Start (s)
-          <input
-            type="number"
+        <Field label="Start" hint="s">
+          <NumberInput
             step={0.1}
             min={0}
             value={+(clip.startUs / 1e6).toFixed(2)}
@@ -51,13 +73,10 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
                 newDurationUs: clip.durationUs,
               })
             }
-            className="w-full bg-black/40 border border-[var(--border)] rounded-md px-2 py-1.5 text-xs text-white outline-none focus:border-[var(--accent)]"
           />
-        </label>
-        <label className="text-[10px] text-[var(--text-dim)] space-y-1">
-          Duration (s)
-          <input
-            type="number"
+        </Field>
+        <Field label="Duration" hint="s">
+          <NumberInput
             step={0.1}
             min={0.1}
             value={+(clip.durationUs / 1e6).toFixed(2)}
@@ -66,158 +85,148 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
                 newDurationUs: Math.max(100_000, Number(e.target.value) * 1e6),
               })
             }
-            className="w-full bg-black/40 border border-[var(--border)] rounded-md px-2 py-1.5 text-xs text-white outline-none focus:border-[var(--accent)]"
           />
-        </label>
+        </Field>
       </div>
 
       {style && (
         <>
           <div className="grid grid-cols-2 gap-2">
-            <StyleField label="Font">
-              <select
+            <Field label="Font">
+              <Select
                 value={style.fontFamily}
                 onChange={(e) => updateCaptionStyle({ fontFamily: e.target.value })}
-                className="w-full bg-black/40 border border-[var(--border)] rounded-md px-2 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
               >
                 {FONT_FAMILIES.map((f) => (
                   <option key={f.value} value={f.value}>
                     {f.label}
                   </option>
                 ))}
-              </select>
-            </StyleField>
-            <StyleField label={`Size (${Math.round(style.fontSize * 100)}%)`}>
-              <input
-                type="range"
-                min={20}
-                max={90}
-                value={Math.round(style.fontSize * 1000)}
-                onChange={(e) =>
-                  updateCaptionStyle({ fontSize: Number(e.target.value) / 1000 })
-                }
-                className="w-full"
-              />
-            </StyleField>
+              </Select>
+            </Field>
+            <Field label="Size" hint={`${Math.round(style.fontSize * 1000)}`}>
+              <div className="flex h-[30px] items-center">
+                <input
+                  type="range"
+                  className="w-full"
+                  min={20}
+                  max={90}
+                  value={Math.round(style.fontSize * 1000)}
+                  onChange={(e) =>
+                    updateCaptionStyle({ fontSize: Number(e.target.value) / 1000 })
+                  }
+                  aria-label="Caption size"
+                />
+              </div>
+            </Field>
           </div>
 
-          <div className="flex items-center gap-3 flex-wrap">
-            <ColorSwatch
+          <div className="grid grid-cols-2 gap-2">
+            <ColorWell
               label="Text"
               value={style.color}
               onChange={(color) => updateCaptionStyle({ color })}
             />
-            <ColorSwatch
+            <ColorWell
               label="Highlight"
               value={style.activeWord?.color ?? "#FFD60A"}
               onChange={(color) =>
-                updateCaptionStyle({
-                  activeWord: { ...style.activeWord, color },
-                })
+                updateCaptionStyle({ activeWord: { ...style.activeWord, color } })
               }
             />
-            <button
-              onClick={() =>
-                updateCaptionStyle({
-                  backgroundColor: style.backgroundColor ? undefined : "#111114EE",
-                  backgroundCornerRadius: 18,
-                  backgroundPadding: { x: 26, y: 14 },
-                })
-              }
-              className={`px-2.5 py-1.5 rounded-md text-[10px] font-medium border ${
-                style.backgroundColor
-                  ? "border-[var(--accent)] text-white bg-[var(--accent-soft)]"
-                  : "border-[var(--border)] text-[var(--text-dim)] hover:text-white"
-              }`}
-            >
-              Box
-            </button>
-            <button
-              onClick={() =>
-                updateCaptionStyle({
-                  strokeColor: style.strokeColor ? undefined : "#000000",
-                  strokeWidth: style.strokeColor ? undefined : 6,
-                })
-              }
-              className={`px-2.5 py-1.5 rounded-md text-[10px] font-medium border ${
-                style.strokeColor
-                  ? "border-[var(--accent)] text-white bg-[var(--accent-soft)]"
-                  : "border-[var(--border)] text-[var(--text-dim)] hover:text-white"
-              }`}
-            >
-              Stroke
-            </button>
-            <PositionPicker value={style.positionY ?? 0.85} onPick={(y) => updateCaptionStyle({ positionY: y })} />
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            {/* Decoration toggles */}
+            <div className="flex items-center gap-1.5">
+              <ToggleChip
+                label="Background box"
+                active={Boolean(style.backgroundColor)}
+                icon={<IconBox size={14} />}
+                onClick={() =>
+                  updateCaptionStyle({
+                    backgroundColor: style.backgroundColor ? undefined : "#111114EE",
+                    backgroundCornerRadius: 18,
+                    backgroundPadding: { x: 26, y: 14 },
+                  })
+                }
+              />
+              <ToggleChip
+                label="Outline stroke"
+                active={Boolean(style.strokeColor)}
+                icon={<IconOutline size={14} />}
+                onClick={() =>
+                  updateCaptionStyle({
+                    strokeColor: style.strokeColor ? undefined : "#000000",
+                    strokeWidth: style.strokeColor ? undefined : 6,
+                  })
+                }
+              />
+            </div>
+
+            {/* Vertical placement */}
+            <div className="flex items-center gap-1 rounded-sm border border-line bg-surface-1 p-0.5">
+              {ALIGNMENTS.map((a) => (
+                <Tooltip key={a.key} label={a.label} side="top">
+                  <button
+                    onClick={() => updateCaptionStyle({ positionY: a.y })}
+                    aria-label={a.label}
+                    aria-pressed={Math.abs(positionY - a.y) < 0.02}
+                    className={cx(
+                      "flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors",
+                      Math.abs(positionY - a.y) < 0.02
+                        ? "bg-surface-4 text-accent"
+                        : "text-ink-faint hover:text-ink",
+                    )}
+                  >
+                    <IconAlignFrame align={a.key} size={15} />
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
           </div>
         </>
       )}
 
-      <button
+      <Button
+        variant="danger"
+        size="sm"
+        block
+        icon={<IconTrash size={13} />}
         onClick={() => deleteClipById(clipId)}
-        className="w-full text-xs text-[var(--danger)] hover:bg-[var(--danger)]/10 rounded-lg py-2 font-medium transition-colors"
       >
         Delete caption
-      </button>
-    </div>
+      </Button>
+    </section>
   );
 }
 
-function StyleField({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block space-y-1">
-      <span className="text-[10px] text-[var(--text-dim)]">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function ColorSwatch({
+function ToggleChip({
   label,
-  value,
-  onChange,
+  icon,
+  active,
+  onClick,
 }: {
   label: string;
-  value: string;
-  onChange: (v: string) => void;
+  icon: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
 }) {
   return (
-    <label className="flex items-center gap-1.5 cursor-pointer" title={label}>
-      <span
-        className="w-6 h-6 rounded-md border border-white/20 block"
-        style={{ background: value }}
-      />
-      <span className="text-[10px] text-[var(--text-dim)]">{label}</span>
-      <input
-        type="color"
-        value={value.startsWith("#") ? value.slice(0, 7) : "#ffffff"}
-        onChange={(e) => onChange(e.target.value)}
-        className="sr-only"
-      />
-    </label>
-  );
-}
-
-function PositionPicker({
-  onPick,
-}: {
-  value: number | null;
-  onPick: (y: number) => void;
-}) {
-  return (
-    <div className="flex items-center gap-1 ml-auto" title="Vertical position">
-      {[
-        ["top", 0.12],
-        ["mid", 0.5],
-        ["bottom", 0.85],
-      ].map(([label, y]) => (
-        <button
-          key={label as string}
-          onClick={() => onPick(y as number)}
-          className="w-7 h-7 rounded-md border border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:border-white/30 text-[9px]"
-        >
-          {(label as string).slice(0, 1).toUpperCase()}
-        </button>
-      ))}
-    </div>
+    <Tooltip label={label} side="top">
+      <button
+        onClick={onClick}
+        aria-label={label}
+        aria-pressed={active}
+        className={cx(
+          "flex h-8 w-8 items-center justify-center rounded-sm border transition-colors duration-150",
+          active
+            ? "border-accent-line bg-accent-soft text-accent"
+            : "border-line bg-surface-1 text-ink-faint hover:text-ink hover:border-line-strong",
+        )}
+      >
+        {icon}
+      </button>
+    </Tooltip>
   );
 }
