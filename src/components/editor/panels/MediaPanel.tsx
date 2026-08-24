@@ -112,22 +112,34 @@ export default function MediaPanel() {
         {audios.map((asset) => (
           <div
             key={asset.id}
-            className="bg-[var(--panel-2)] border border-[var(--border)] rounded-xl p-2.5 flex items-center gap-2"
+            className="bg-[var(--panel-2)] border border-[var(--border)] rounded-xl p-2.5 hover:border-white/20 transition-colors"
           >
-            <div className="w-8 h-8 rounded-lg bg-black/40 flex items-center justify-center text-sm">
-              🎵
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium truncate">{asset.name}</p>
-              <p className="text-[10px] text-[var(--text-dim)]">
-                {formatTimecode(asset.metadata.durationUs)}
-              </p>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-black/40 flex items-center justify-center text-sm">
+                🎵
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium truncate">{asset.name}</p>
+                <p className="text-[10px] text-[var(--text-dim)]">
+                  {formatTimecode(asset.metadata.durationUs)}
+                </p>
+              </div>
+              <button
+                onClick={() => removeAsset(asset.id)}
+                title="Remove asset"
+                className="px-1.5 text-[var(--text-dim)] hover:text-[var(--danger)] text-xs"
+              >
+                ✕
+              </button>
             </div>
             <button
-              onClick={() => removeAsset(asset.id)}
-              className="px-1.5 text-[var(--text-dim)] hover:text-[var(--danger)] text-xs"
+              onClick={() => {
+                addAssetToTimeline(asset.id);
+                playbackController.pause();
+              }}
+              className="mt-2 w-full btn-accent text-[11px] font-semibold rounded-md py-1.5"
             >
-              ✕
+              Add to timeline
             </button>
           </div>
         ))}

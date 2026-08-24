@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { drawCaption, drawTextOverlay } from "@/lib/render/TextRenderer";
+import type { AnyCanvasCtx } from "@/lib/render/TextRenderer";
 import type { CaptionStyle, CaptionWord, TextOverlayData } from "@/lib/editor/model/types";
 
 const W = 1000;
@@ -31,15 +32,16 @@ function makeFakeCtx() {
   };
   const handler: ProxyHandler<Record<string, unknown>> = {
     get(t, prop) {
+      if (typeof prop !== "string") return undefined;
       if (prop in t) return t[prop];
-      return record(String(prop));
+      return record(prop);
     },
     set(t, prop, value) {
-      t[prop] = value;
+      if (typeof prop === "string") t[prop] = value;
       return true;
     },
   };
-  return { ctx: new Proxy(target, handler), calls };
+  return { ctx: new Proxy(target, handler) as unknown as AnyCanvasCtx, calls };
 }
 
 const baseStyle: CaptionStyle = {

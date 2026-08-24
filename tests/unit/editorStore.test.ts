@@ -9,19 +9,33 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/media/MediaEngine", () => ({
-  MediaEngine: {
-    importFile: vi.fn(),
-    createSession: vi.fn(async () => {}),
-    destroySession: vi.fn(),
-    getSession: vi.fn(),
-    hasSession: vi.fn(() => true),
-    generateFilmstrip: vi.fn(async () => []),
-    computeWaveform: vi.fn(async () => new Float32Array(8)),
-    requestFrame: vi.fn(async () => null),
-    decodeExactFrame: vi.fn(async () => null),
-    probe: vi.fn(),
-    dispose: vi.fn(),
+vi.mock("@/lib/editor/services/mediaLibrary", () => ({
+  mediaLibrary: {
+    importFile: vi.fn(async (file: File) => ({
+      id: `asset-${file.name}`,
+      name: file.name,
+      type: file.type.startsWith("audio") ? "audio" : "video",
+      mimeType: file.type,
+      sizeBytes: 1,
+      metadata: { durationUs: 1e6, hasAudio: true },
+    })),
+    getFile: vi.fn(),
+    hasFile: vi.fn(() => false),
+    enrich: vi.fn(async () => ({ waveform: new Float32Array(8) })),
+    decodeAudio: vi.fn(),
+    remove: vi.fn(),
+    persist: vi.fn(async () => {}),
+    restoreAssets: vi.fn(async () => ({ assets: [], filmstrips: {}, waveforms: {} })),
+    extractWavBlob: vi.fn(async () => null),
+  },
+}));
+
+vi.mock("@/lib/editor/services/previewAudio", () => ({
+  previewAudio: {
+    sync: vi.fn(),
+    stop: vi.fn(),
+    decodeAsset: vi.fn(async () => {}),
+    forgetAsset: vi.fn(),
   },
 }));
 
@@ -67,21 +81,18 @@ function videoTrackWithDuration(durationUs: number) {
 }
 
 beforeEach(() => {
-  useEditorStore.setState({
-    project: {
-      ...useEditorStore.getState().project,
-      tracks: [
-        { id: "trk-hook", type: "hook", name: "Hook", clips: [] },
-        { id: "trk-cta", type: "cta", name: "CTA", clips: [] },
-        { id: "trk-caption", type: "caption", name: "Captions", clips: [] },
-        videoTrackWithDuration(5_000_000),
-        { id: "trk-audio", type: "audio", name: "Audio", clips: [] },
-      ],
-    },
-    past: [],
-    future: [],
-    selectedClipId: null,
-    playheadUs: 0,
+  // replaceProject keeps the CommandHistory service in sync with the store —
+  // setting state directly would desync them (the service owns undo/redo).
+  const base = useEditorStore.getState().project;
+  useEditorStore.getState().replaceProject({
+    ...base,
+    tracks: [
+      { id: "trk-hook", type: "hook", name: "Hook", clips: [] },
+      { id: "trk-cta", type: "cta", name: "CTA", clips: [] },
+      { id: "trk-caption", type: "caption", name: "Captions", clips: [] },
+      videoTrackWithDuration(5_000_000),
+      { id: "trk-audio", type: "audio", name: "Audio", clips: [] },
+    ],
   });
 });
 
@@ -165,17 +176,67 @@ describe("CTA placement", () => {
   });
 
   it("clamps the CTA to start at 0 for videos shorter than 3s", () => {
-    useEditorStore.setState({
-      project: {
-        ...currentProject(),
-        tracks: currentProject().tracks.map((t) =>
-          t.type === "video" ? videoTrackWithDuration(1_000_000) : t,
-        ),
-      },
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: currentProject().tracks.map((t) =>
+        t.type === "video" ? videoTrackWithDuration(1_000_000) : t,
+      ),
     });
     useEditorStore.getState().addCta("Buy now");
     const cta = currentProject().tracks.find((t) => t.type === "cta")!.clips[0];
     expect(cta.startUs).toBe(0);
+  });
+});
+
+describe("audio asset routing", () => {
+  it("adds AUDIO assets to the audio track, not the video track", () => {
+    const project = currentProject();
+    useEditorStore.getState().replaceProject({
+      ...project,
+      mediaAssets: [
+        {
+          id: "music-1",
+          name: "music.mp3",
+          type: "audio",
+          mimeType: "audio/mpeg",
+          sizeBytes: 1,
+          metadata: { durationUs: 2_000_000, hasAudio: true },
+        },
+      ],
+    });
+
+    useEditorStore.getState().addAssetToTimeline("music-1");
+
+    const audioClips = currentProject().tracks.find((t) => t.type === "audio")!.clips;
+    const videoClips = currentProject().tracks.find((t) => t.type === "video")!.clips;
+    expect(audioClips).toHaveLength(1);
+    expect(audioClips[0].assetId).toBe("music-1");
+    expect(videoClips.every((c) => c.assetId !== "music-1")).toBe(true);
+  });
+
+  it("adds VIDEO assets to the video track", () => {
+    const project = currentProject();
+    useEditorStore.getState().replaceProject({
+      ...project,
+      mediaAssets: [
+        {
+          id: "vid-1",
+          name: "clip.mp4",
+          type: "video",
+          mimeType: "video/mp4",
+          sizeBytes: 1,
+          metadata: { durationUs: 2_000_000, hasAudio: true },
+        },
+      ],
+    });
+
+    useEditorStore.getState().addAssetToTimeline("vid-1");
+
+    const videoClips = currentProject().tracks.find((t) => t.type === "video")!.clips;
+    const audioClips = currentProject().tracks.find((t) => t.type === "audio")!.clips;
+    expect(videoClips).toHaveLength(2); // existing 5s clip + new one
+    expect(videoClips.some((c) => c.assetId === "vid-1")).toBe(true);
+    expect(audioClips).toHaveLength(0);
   });
 });
 

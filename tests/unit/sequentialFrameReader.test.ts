@@ -133,7 +133,7 @@ describe("SequentialFrameReader", () => {
   it("F: falls back to exact decode when the stream is exhausted", async () => {
     const { sink } = makeFakeSink();
     const reader = new SequentialFrameReader(sink);
-    const sentinel = { tsUs: -1, close: vi.fn() };
+    const sentinel = { tsUs: -1, width: 1, height: 1, close: vi.fn() };
     const decodeExact = vi.fn(async () => sentinel);
 
     const bmp = await reader.readAt(50 * 1e6, () => {}, decodeExact); // beyond 20s media

@@ -17,6 +17,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { renderProject } from "@/lib/render/Compositor";
+import type { AnyCanvasCtx } from "@/lib/render/TextRenderer";
 import type { EditorProject } from "@/lib/editor/model/types";
 
 const W = 1080;
@@ -42,15 +43,20 @@ function makeFakeCtx() {
   };
   const handler: ProxyHandler<Record<string, unknown>> = {
     get(t, prop) {
+      if (typeof prop !== "string") return undefined;
       if (prop in t) return t[prop];
-      return record(String(prop));
+      return record(prop);
     },
     set(t, prop, value) {
-      t[prop] = value;
+      if (typeof prop === "string") t[prop] = value;
       return true;
     },
   };
-  return { ctx: new Proxy(target, handler), calls, target };
+  return {
+    ctx: new Proxy(target, handler) as unknown as AnyCanvasCtx,
+    calls,
+    target,
+  };
 }
 
 function fakeBitmap(id: number) {

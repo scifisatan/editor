@@ -11,6 +11,8 @@ export interface PlaybackHost {
   getDurationUs(): number;
   onPlaybackFrame(timeUs: number): void;
   setIsPlaying(playing: boolean): void;
+  /** Called on explicit seeks (scrub, frame-step) — used to re-sync audio. */
+  onSeek?(us: number): void;
 }
 
 export class PlaybackController {
@@ -65,8 +67,10 @@ export class PlaybackController {
   }
 
   seekTo(us: number): void {
-    this.host.setPlayheadUs(Math.max(0, us));
-    this.host.onPlaybackFrame(Math.max(0, us));
+    const target = Math.max(0, us);
+    this.host.setPlayheadUs(target);
+    this.host.onPlaybackFrame(target);
+    this.host.onSeek?.(target);
   }
 
   stepFrames(n: number): void {

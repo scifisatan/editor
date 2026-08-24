@@ -14,7 +14,7 @@ import {
   splitClipAt,
   trimClip,
 } from "@/lib/editor/timeline/TimelineOperations";
-import type { EditorProject, TimelineTrack } from "@/lib/editor/model/types";
+import type { EditorProject, TimelineClip, TimelineTrack } from "@/lib/editor/model/types";
 
 const US = 1e6;
 
@@ -55,7 +55,8 @@ describe("splitClipAt", () => {
     const proj = project([track("video", "t1", [videoClip("v1", 1 * US, 4 * US, 10 * US)])]);
     const result = splitClipAt(proj, "v1", 3 * US);
     expect(result).not.toBeNull();
-    const [left, right] = result!.left && result!.right ? [result!.left, result!.right] : [];
+    const left = result!.left;
+    const right = result!.right;
     expect(left.startUs).toBe(1 * US);
     expect(left.durationUs).toBe(2 * US);
     expect(left.sourceStartUs).toBe(10 * US);
@@ -67,7 +68,7 @@ describe("splitClipAt", () => {
     expect(right.sourceDurationUs).toBe(2 * US);
 
     // Total source coverage is preserved.
-    expect(left.sourceDurationUs + right.sourceDurationUs).toBe(4 * US);
+    expect(left.sourceDurationUs! + right.sourceDurationUs!).toBe(4 * US);
   });
 
   it("generates new ids for both halves", () => {

@@ -127,6 +127,9 @@ export interface TimelineClip {
 
   assetId?: string;
 
+  /** Linear gain for audio playback (1 = unity, 0 = silent). */
+  gain?: number;
+
   transform?: ClipTransform;
 
   caption?: CaptionClipPayload;

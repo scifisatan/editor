@@ -1,10 +1,15 @@
 /**
- * Editor store (Zustand).
+ * Editor store (Zustand) — a THIN façade.
  *
- * - Persistent editing data lives in `project` (saved via ProjectRepository).
- * - Transient interaction state lives at the top level (selection, playhead…).
- * - All mutations go through `execute()` which clones the project, applies the
- *   command, and pushes history — enabling command-based undo/redo.
+ * Responsibility split (addressing the "god façade" concern):
+ *  - CommandHistory        (services/commandHistory.ts) — project + undo/redo
+ *  - MediaLibraryService   (services/mediaLibrary.ts)    — files, import,
+ *                            enrichment, persistence of media, WAV extract
+ *  - PreviewAudioController(services/previewAudio.ts)  — timeline audio
+ *                            playback in sync with the playhead
+ *  - This store            — transient UI state + delegation only
+ *
+ * The public API is unchanged; components never touch services directly.
  */
 import { create } from "zustand";
 import type {
@@ -18,7 +23,9 @@ import type {
 import { createEmptyProject, makeCanvas, uid } from "../editor/model/defaults";
 import type { EditorCommand } from "../editor/commands";
 import { PlaybackController } from "../editor/playback/PlaybackController";
-import { MediaEngine } from "../media/MediaEngine";
+import { CommandHistory } from "../editor/services/commandHistory";
+import { mediaLibrary } from "../editor/services/mediaLibrary";
+import { previewAudio } from "../editor/services/previewAudio";
 import {
   addClipToTrack,
   deleteClip as opDeleteClip,
@@ -31,6 +38,7 @@ import { findClip, projectDurationUs } from "../editor/timeline/TimelineEngine";
 import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
 import { projectRepository } from "../editor/persistence/ProjectRepository";
+import { detectCapabilities } from "../media/capability";
 
 export type ActivePanel = "media" | "captions" | "hooks" | "cta" | "settings";
 
@@ -58,6 +66,8 @@ export interface EditorStore extends EditorUIState {
   initialize(): Promise<void>;
   loadProject(id: string): Promise<void>;
   resetToNewProject(): void;
+  /** Replaces the project wholesale (import/restore) — resets history. */
+  replaceProject(project: EditorProject): void;
 
   // --- history ---
   execute(command: EditorCommand): void;
@@ -109,15 +119,19 @@ export interface EditorStore extends EditorUIState {
   renameProject(name: string): void;
 }
 
-// Registry of File objects by asset id (not part of persisted project).
-const mediaFileRegistry = new Map<string, File>();
+// ---------------------------------------------------------------------------
+// Services (module singletons)
+// ---------------------------------------------------------------------------
 
+const history = new CommandHistory(createEmptyProject());
+
+/** Back-compat accessor used by exportBridge / export dialog. */
 export function getFileForAsset(assetId: string): File | undefined {
-  return mediaFileRegistry.get(assetId);
+  return mediaLibrary.getFile(assetId);
 }
 
 // ---------------------------------------------------------------------------
-// Playback controller singleton
+// Playback controller singleton — wires playhead + preview audio
 // ---------------------------------------------------------------------------
 
 export const playbackController = new PlaybackController({
@@ -127,7 +141,12 @@ export const playbackController = new PlaybackController({
   onPlaybackFrame: () => {
     /* preview component subscribes to playheadUs changes */
   },
-  setIsPlaying: (p) => useEditorStore.getState()._setIsPlaying(p),
+  setIsPlaying: (playing) => useEditorStore.getState()._setIsPlaying(playing),
+  // Re-schedule preview audio when seeking while playing.
+  onSeek: (us) => {
+    const { project, isPlaying } = useEditorStore.getState();
+    if (isPlaying) void previewAudio.sync(project, us);
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -150,11 +169,7 @@ function scheduleAutosave(): void {
 
 function persistMediaAssets(project: EditorProject): void {
   for (const asset of project.mediaAssets) {
-    const file = mediaFileRegistry.get(asset.id);
-    if (!file) continue;
-    import("../editor/persistence/ProjectRepository").then(({ mediaRepository }) =>
-      mediaRepository.putMedia({ asset, file }).catch(() => {}),
-    );
+    void mediaLibrary.persist(asset);
   }
 }
 
@@ -162,10 +177,8 @@ function persistMediaAssets(project: EditorProject): void {
 // Store
 // ---------------------------------------------------------------------------
 
-const initialProject = createEmptyProject();
-
 export const useEditorStore = create<EditorStore>((set, get) => ({
-  project: initialProject,
+  project: history.current,
   past: [],
   future: [],
   loaded: false,
@@ -192,14 +205,14 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         const saved = await projectRepository.load(lastId);
         if (saved) {
           await hydrateFromSaved(saved, set);
-          set({ loaded: true, browserSupported: detectSupport() });
+          set({ loaded: true, browserSupported: detectCapabilities().webCodecs });
           return;
         }
       }
     } catch (err) {
       console.warn("[init] restore failed", err);
     }
-    set({ loaded: true, browserSupported: detectSupport() });
+    set({ loaded: true, browserSupported: detectCapabilities().webCodecs });
   },
 
   async loadProject(id) {
@@ -209,56 +222,51 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   resetToNewProject() {
+    history.reset(createEmptyProject());
     set({
-      project: createEmptyProject(),
+      project: history.current,
       past: [],
       future: [],
       playheadUs: 0,
       selectedClipId: null,
     });
+    previewAudio.stop();
     scheduleAutosave();
+  },
+
+  replaceProject(project) {
+    // Keep the history service and store state in lockstep — never let them
+    // desync (the history service is the source of truth for execute/undo).
+    history.reset(project);
+    set({
+      project: history.current,
+      past: [],
+      future: [],
+      playheadUs: 0,
+      selectedClipId: null,
+    });
   },
 
   execute(command) {
-    const { project, past } = get();
-    const draft = structuredClone(project) as EditorProject;
-    command.apply(draft);
-    draft.updatedAt = Date.now();
-    set({
-      project: draft,
-      past: [...past.slice(-49), project],
-      future: [],
-    });
+    set(history.execute(command));
     scheduleAutosave();
-    persistMediaAssets(draft);
+    persistMediaAssets(get().project);
   },
 
   undo() {
-    const { past, project, future } = get();
-    if (past.length === 0) return;
-    const previous = past[past.length - 1];
-    set({
-      project: previous,
-      past: past.slice(0, -1),
-      future: [project, ...future.slice(0, 49)],
-    });
+    const snapshot = history.undo();
+    if (snapshot) set(snapshot);
     scheduleAutosave();
   },
 
   redo() {
-    const { future, project, past } = get();
-    if (future.length === 0) return;
-    const next = future[0];
-    set({
-      project: next,
-      future: future.slice(1),
-      past: [...past, project],
-    });
+    const snapshot = history.redo();
+    if (snapshot) set(snapshot);
     scheduleAutosave();
   },
 
-  canUndo: () => get().past.length > 0,
-  canRedo: () => get().future.length > 0,
+  canUndo: () => history.undoDepth > 0,
+  canRedo: () => history.redoDepth > 0,
 
   setActivePanel: (panel) => set({ activePanel: panel }),
   setSelectedClip: (clipId) => set({ selectedClipId: clipId }),
@@ -271,10 +279,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   _setPlayhead: (us) => set({ playheadUs: us }),
-  _setIsPlaying: (playing) => set({ isPlaying: playing }),
+
+  _setIsPlaying: (playing) => {
+    set({ isPlaying: playing });
+    const { project, playheadUs } = get();
+    if (playing) {
+      // Decode pending audio first so playback isn't silent on first play.
+      void previewAudio.sync(project, playheadUs);
+    } else {
+      previewAudio.stop();
+    }
+  },
 
   // -------------------------------------------------------------------------
-  // Media
+  // Media (delegates to MediaLibraryService)
   // -------------------------------------------------------------------------
 
   async importFiles(fileList) {
@@ -287,8 +305,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const imported: MediaAsset[] = [];
     for (const file of files) {
       try {
-        const asset = await MediaEngine.importFile(file);
-        mediaFileRegistry.set(asset.id, file);
+        const asset = await mediaLibrary.importFile(file);
         imported.push(asset);
 
         get().execute({
@@ -298,8 +315,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           },
         });
 
+        // Decode audio in the background for preview playback.
+        if (asset.metadata.hasAudio) {
+          void previewAudio.decodeAsset(asset.id);
+        }
         // Background enrichment: filmstrip + waveform.
-        void enrichAsset(asset, file, set, get);
+        void enrichAsset(asset, set, get);
       } catch (err) {
         console.error("[import] failed", file.name, err);
         get().showToast(
@@ -314,15 +335,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const { project } = get();
     const asset = project.mediaAssets.find((a) => a.id === assetId);
     if (!asset) return;
+    const isAudio = asset.type === "audio";
     get().execute({
       label: "Add clip",
       apply(draft) {
-        const startUs =
-          draft.tracks
-            .filter((t) => t.type === "video")
-            .flatMap((t) => t.clips)
-            .reduce((max, c) => Math.max(max, c.startUs + c.durationUs), 0);
-        addClipToTrack(draft, "video", {
+        const trackType = isAudio ? "audio" : "video";
+        const startUs = draft.tracks
+          .filter((t) => t.type === trackType)
+          .flatMap((t) => t.clips)
+          .reduce((max, c) => Math.max(max, c.startUs + c.durationUs), 0);
+        addClipToTrack(draft, trackType, {
           startUs,
           durationUs: asset.metadata.durationUs,
           sourceStartUs: 0,
@@ -343,8 +365,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         }
       },
     });
-    mediaFileRegistry.delete(assetId);
-    MediaEngine.destroySession(assetId);
+    mediaLibrary.remove(assetId);
+    previewAudio.forgetAsset(assetId);
   },
 
   // -------------------------------------------------------------------------
@@ -453,9 +475,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       const firstClip = videoTrack.clips[0];
       let blob: Blob | undefined;
       let fileName: string | undefined;
-      if (firstClip?.assetId && getFileForAsset(firstClip.assetId)) {
+      if (firstClip?.assetId && mediaLibrary.hasFile(firstClip.assetId)) {
         try {
-          const wav = await extractWav(firstClip.assetId, firstClip.sourceStartUs ?? 0, firstClip.durationUs);
+          const wav = await mediaLibrary.extractWavBlob(
+            firstClip.assetId,
+            firstClip.sourceStartUs ?? 0,
+            firstClip.durationUs,
+          );
           if (wav) {
             blob = wav.blob;
             fileName = wav.fileName;
@@ -613,10 +639,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   renameProject(name) {
     // Renaming is a lightweight UI edit — mutate without flooding history.
-    const project = get().project;
-    set({
-      project: { ...project, name, updatedAt: Date.now() },
-    });
+    history.replace({ ...get().project, name, updatedAt: Date.now() });
+    set({ project: history.current });
     scheduleAutosave();
   },
 }));
@@ -625,39 +649,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 // Helpers
 // ---------------------------------------------------------------------------
 
-function detectSupport(): boolean {
-  return typeof window !== "undefined" && "VideoDecoder" in window && "VideoEncoder" in window;
-}
-
 async function hydrateFromSaved(
   saved: EditorProject,
   set: (partial: Partial<EditorStore>) => void,
 ): Promise<void> {
-  // Restore media files + regenerate filmstrips/waveforms.
-  const { mediaRepository } = await import("../editor/persistence/ProjectRepository");
-  const filmstrips: Record<string, string[]> = {};
-  const waveforms: Record<string, Float32Array> = {};
-  const mediaAssets: MediaAsset[] = [];
+  const { assets, filmstrips, waveforms } =
+    await mediaLibrary.restoreAssets(saved.mediaAssets);
 
-  for (const asset of saved.mediaAssets) {
-    const stored = await mediaRepository.getMedia(asset.id).catch(() => null);
-    if (!stored) continue;
-    const file = new File([stored.file], asset.name, { type: asset.mimeType });
-    mediaFileRegistry.set(asset.id, file);
-    try {
-      await MediaEngine.createSession(asset.id, file);
-    } catch {
-      continue; // skip undecodable restored assets
-    }
-    mediaAssets.push(stored.asset);
-    if (asset.type === "video") {
-      filmstrips[asset.id] = await MediaEngine.generateFilmstrip(asset.id, 8);
-    }
-    waveforms[asset.id] = await MediaEngine.computeWaveform(asset.id, 600);
-  }
-
+  history.reset({ ...saved, mediaAssets: assets });
   set({
-    project: { ...saved, mediaAssets },
+    project: history.current,
     past: [],
     future: [],
     filmstrips,
@@ -665,21 +666,27 @@ async function hydrateFromSaved(
     playheadUs: 0,
     selectedClipId: null,
   });
+
+  // Decode audio for preview playback.
+  for (const asset of assets) {
+    if (asset.metadata.hasAudio) void previewAudio.decodeAsset(asset.id);
+  }
 }
 
 async function enrichAsset(
   asset: MediaAsset,
-  _file: File,
   set: (partial: Partial<EditorStore>) => void,
   get: () => EditorStore,
 ): Promise<void> {
   try {
-    if (asset.type === "video") {
-      const thumbs = await MediaEngine.generateFilmstrip(asset.id, 8);
-      set({ filmstrips: { ...get().filmstrips, [asset.id]: thumbs } });
+    const { filmstrip, waveform } = await mediaLibrary.enrich(asset);
+    const patch: Partial<EditorStore> = {
+      waveforms: { ...get().waveforms, [asset.id]: waveform },
+    };
+    if (filmstrip) {
+      patch.filmstrips = { ...get().filmstrips, [asset.id]: filmstrip };
     }
-    const peaks = await MediaEngine.computeWaveform(asset.id, 600);
-    set({ waveforms: { ...get().waveforms, [asset.id]: peaks } });
+    set(patch);
   } catch (err) {
     console.warn("[enrich] failed", asset.name, err);
   }
@@ -731,69 +738,4 @@ function defaultOverlay(
     animation: "pop-in",
     maxWidth: 0.86,
   };
-}
-
-/** Decodes an asset's audio over a range into a WAV blob (for providers). */
-async function extractWav(
-  assetId: string,
-  sourceStartUs: number,
-  durationUs: number,
-): Promise<{ blob: Blob; fileName: string } | null> {
-  const session = MediaEngine.getSession(assetId);
-  if (!session.audioBufferSink) return null;
-
-  const startSec = sourceStartUs / 1e6;
-  const endSec = startSec + durationUs / 1e6;
-  const chunks: Array<AudioBuffer> = [];
-  let sampleRate = 48_000;
-  let channels = 1;
-  for await (const wrapped of session.audioBufferSink.buffers(startSec, endSec)) {
-    sampleRate = wrapped.buffer.sampleRate;
-    channels = wrapped.buffer.numberOfChannels;
-    chunks.push(wrapped.buffer);
-  }
-  if (chunks.length === 0) return null;
-  const totalFrames = chunks.reduce((n, b) => n + b.length, 0);
-  const pcm = new Float32Array(totalFrames * channels);
-  let offset = 0;
-  for (const buf of chunks) {
-    for (let c = 0; c < channels; c++) {
-      const src = buf.getChannelData(Math.min(c, buf.numberOfChannels - 1));
-      for (let i = 0; i < buf.length; i++) {
-        pcm[(offset + i) * channels + c] = src[i];
-      }
-    }
-    offset += buf.length;
-  }
-  const blob = encodeWav(pcm, sampleRate, channels);
-  return { blob, fileName: "timeline-audio.wav" };
-}
-
-function encodeWav(samples: Float32Array, sampleRate: number, channels: number): Blob {
-  const bytesPerSample = 2;
-  const dataSize = samples.length * bytesPerSample;
-  const buffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buffer);
-  const writeStr = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + dataSize, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, channels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * channels * bytesPerSample, true);
-  view.setUint16(32, channels * bytesPerSample, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, dataSize, true);
-  let ptr = 44;
-  for (let i = 0; i < samples.length; i++, ptr += 2) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(ptr, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  return new Blob([buffer], { type: "audio/wav" });
 }

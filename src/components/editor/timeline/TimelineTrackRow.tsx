@@ -178,7 +178,7 @@ export default function TimelineTrackRow({
       {/* Clips */}
       {track.clips.map((clip) => {
         const isDraggingThis =
-          drag !== null && drag.clipId === clip.id && track.type !== "audio";
+          drag !== null && drag.clipId === clip.id;
         const startUs = isDraggingThis ? drag!.previewStartUs : clip.startUs;
         const durUs = isDraggingThis ? drag!.previewDurationUs : clip.durationUs;
 
@@ -199,14 +199,12 @@ export default function TimelineTrackRow({
               background: colors.bg,
               borderTop: `2px solid ${colors.border}`,
               opacity: isDraggingThis ? 0.85 : 1,
-              cursor: track.type === "audio" ? "default" : "grab",
+              cursor: "grab",
             }}
             onPointerDown={(e) => {
               e.stopPropagation();
-              if (track.type !== "audio") {
-                onSelectClip(clip.id);
-                beginDrag(e, clip, "move");
-              }
+              onSelectClip(clip.id);
+              beginDrag(e, clip, "move");
             }}
           >
             {/* Video filmstrip */}
@@ -237,18 +235,16 @@ export default function TimelineTrackRow({
             </div>
 
             {/* Trim handles */}
-            {track.type !== "audio" && (
-              <>
-                <div
-                  className="absolute left-0 top-0 bottom-0 w-2 cursor-w-resize opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity"
-                  onPointerDown={(e) => beginDrag(e, clip, "trim-start")}
-                />
-                <div
-                  className="absolute right-0 top-0 bottom-0 w-2 cursor-e-resize opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity"
-                  onPointerDown={(e) => beginDrag(e, clip, "trim-end")}
-                />
-              </>
-            )}
+            <>
+              <div
+                className="absolute left-0 top-0 bottom-0 w-2 cursor-w-resize opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity"
+                onPointerDown={(e) => beginDrag(e, clip, "trim-start")}
+              />
+              <div
+                className="absolute right-0 top-0 bottom-0 w-2 cursor-e-resize opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity"
+                onPointerDown={(e) => beginDrag(e, clip, "trim-end")}
+              />
+            </>
           </div>
         );
       })}

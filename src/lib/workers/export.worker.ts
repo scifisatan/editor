@@ -13,7 +13,6 @@
  */
 import {
   ALL_FORMATS,
-  AudioBufferSink,
   AudioBufferSource,
   BlobSource,
   BufferTarget,
@@ -35,6 +34,7 @@ import { projectDurationUs } from "../editor/timeline/TimelineEngine";
 import { renderProject } from "../render/Compositor";
 import { findExportFormat } from "../media/export/codecStrategy";
 import { SequentialFrameReader } from "../media/SequentialFrameReader";
+import { collectAudioEvents, renderTimelineAudio, chunkAudioBuffer } from "../media/audioMix";
 
 interface ExportSettings {
   width: number;
@@ -80,7 +80,6 @@ self.onmessage = async (ev: MessageEvent) => {
 class WorkerAssetSession {
   input: Input;
   videoSink: VideoSampleSink | null = null;
-  audioTrack: AudioBufferSink | null = null;
   private reader: SequentialFrameReader | null = null;
 
   constructor(input: Input) {
@@ -141,9 +140,8 @@ async function runExport(
   const usedAssetIds = [...new Set(videoClips.map((c) => c.assetId).filter(Boolean))] as string[];
   if (usedAssetIds.length === 0) throw new Error("No video clips to export.");
 
-  // Open decode sessions.
+  // Open video decode sessions.
   const sessions = new Map<string, WorkerAssetSession>();
-  let hasAudio = false;
   for (const assetId of usedAssetIds) {
     const file = files[assetId];
     if (!file) continue;
@@ -151,11 +149,30 @@ async function runExport(
     const session = new WorkerAssetSession(input);
     const vTrack = await input.getPrimaryVideoTrack().catch(() => null);
     session.videoSink = vTrack ? new VideoSampleSink(vTrack) : null;
-    const aTrack = await input.getPrimaryAudioTrack().catch(() => null);
-    session.audioTrack = aTrack ? new AudioBufferSink(aTrack) : null;
     sessions.set(assetId, session);
-    if (session.audioTrack) hasAudio = true;
   }
+
+  // --- Audio as a first-class timeline pass ---
+  // Collect clips from BOTH video tracks (embedded audio) and audio tracks,
+  // then decode each referenced asset once. Overlaps and per-clip gain are
+  // mixed via OfflineAudioContext in renderTimelineAudio().
+  const hasAudio = (assetId: string) =>
+    project.mediaAssets.find((a) => a.id === assetId)?.metadata.hasAudio ?? false;
+  const audioEvents = collectAudioEvents(project, hasAudio);
+  const decodedAudio = new Map<string, AudioBuffer>();
+  {
+    const offline = new OfflineAudioContext({ numberOfChannels: 2, length: 1, sampleRate: 48_000 });
+    for (const assetId of [...new Set(audioEvents.map((e) => e.assetId))]) {
+      const file = files[assetId];
+      if (!file) continue;
+      try {
+        decodedAudio.set(assetId, await offline.decodeAudioData(await file.arrayBuffer()));
+      } catch (err) {
+        console.warn("[export] audio decode failed", assetId, err);
+      }
+    }
+  }
+  const timelineHasAudio = decodedAudio.size > 0;
 
   // Resolve export format via codec strategy.
   const format = await findExportFormat({
@@ -163,7 +180,7 @@ async function runExport(
     height: settings.height,
     fps: settings.fps,
     quality: settings.quality,
-    hasAudio,
+    hasAudio: timelineHasAudio,
   });
   self.postMessage({ type: "format", label: format.label });
 
@@ -193,7 +210,7 @@ async function runExport(
   });
 
   let audioSource: AudioBufferSource | null = null;
-  if (hasAudio && format.hasAudio) {
+  if (timelineHasAudio && format.hasAudio) {
     audioSource = new AudioBufferSource({
       codec: format.audioCodec,
       bitrate: 128_000,
@@ -246,39 +263,27 @@ async function runExport(
     }
   }
 
-  // --- Audio pass ---
+  // --- Audio pass: mixed timeline audio (overlaps + gains) ---
   if (audioSource) {
-    let fedUs = 0;
-    for (const clip of videoClips) {
-      if (cancelled) {
-        await safeCancel(output);
-        postCancelled();
-        cleanup(sessions);
-        return;
-      }
-      const session = clip.assetId ? sessions.get(clip.assetId) : undefined;
-      const gapUs = clip.startUs - fedUs;
-      if (gapUs > 20_000) {
-        // Insert silence for the gap.
-        await feedSilence(audioSource, gapUs);
-      }
-      if (session?.audioTrack) {
-        const startSec = (clip.sourceStartUs ?? 0) / 1_000_000;
-        const endSec = startSec + clip.durationUs / 1_000_000;
-        for await (const wrapped of session.audioTrack.buffers(startSec, endSec)) {
-          await audioSource.add(wrapped.buffer);
+    const mixed = await renderTimelineAudio(audioEvents, decodedAudio, durationUs);
+    if (mixed) {
+      let chunkIndex = 0;
+      const totalChunks = Math.ceil(mixed.duration / 0.5);
+      for (const chunk of chunkAudioBuffer(mixed, 0.5)) {
+        if (cancelled) {
+          await safeCancel(output);
+          postCancelled();
+          cleanup(sessions);
+          return;
         }
+        await audioSource.add(chunk);
+        chunkIndex++;
+        self.postMessage({
+          type: "progress",
+          phase: "audio",
+          ratio: 0.85 + Math.min(0.14, (chunkIndex / totalChunks) * 0.14),
+        });
       }
-      fedUs = clip.startUs + clip.durationUs;
-      self.postMessage({
-        type: "progress",
-        phase: "audio",
-        ratio: 0.85 + Math.min(0.14, (fedUs / durationUs) * 0.14),
-      });
-    }
-    // Trailing silence up to full duration keeps A/V lengths matched.
-    if (durationUs - fedUs > 20_000) {
-      await feedSilence(audioSource, durationUs - fedUs);
     }
   }
 
@@ -324,29 +329,6 @@ function cleanup(sessions: Map<string, WorkerAssetSession>): void {
   sessions.clear();
 }
 
-async function feedSilence(
-  source: AudioBufferSource,
-  durationUs: number,
-): Promise<void> {
-  const sampleRate = 48_000;
-  const channels = 2;
-  const chunkSeconds = 0.5;
-  let remaining = durationUs / 1_000_000;
-  while (remaining > 0.001) {
-    const dur = Math.min(chunkSeconds, remaining);
-    remaining -= dur;
-    const frames = Math.max(1, Math.round(dur * sampleRate));
-    const buffer = new AudioBuffer({
-      numberOfChannels: channels,
-      length: frames,
-      sampleRate,
-    });
-    for (let c = 0; c < channels; c++) {
-      buffer.getChannelData(c).fill(0);
-    }
-    await source.add(buffer);
-  }
-}
 
 /** Video-track clips in timeline order (for the sequential audio pass). */
 function collectTimelineVideoClips(project: EditorProject): Array<TimelineClip & { assetId: string }> {

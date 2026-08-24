@@ -70,6 +70,36 @@ highlighting (highlight/karaoke/pop) are the core caption feature. Word
 positioning uses `ctx.translate` — assert on translate coordinates, not
 fillText args (which are always `(text, 0, 0)`).
 
+### 8. Audio mixing (`src/lib/media/audioMix.ts`)
+Audio is a **first-class timeline concern**:
+- `collectAudioEvents` must gather clips from BOTH video tracks (embedded
+  audio) and audio tracks, in chronological order, honoring the `hasAudio`
+  predicate (video assets may be silent).
+- `renderTimelineAudio` schedules one source node per clip via
+  OfflineAudioContext — overlaps mix additively, per-clip `gain` applies.
+- The store routes imported audio assets to the **audio track**, never the
+  video track (`editorStore.test.ts` "audio asset routing").
+- Preview audio (`services/previewAudio.ts`) reschedules on play and on
+  seek-while-playing; export renders the full timeline mix and feeds it to
+  the encoder in chunks. If either path changes, test both.
+
+---
+
+## Service architecture (store is a thin façade)
+
+```
+editorStore.ts (Zustand, UI state + delegation only)
+├── services/commandHistory.ts   — project + undo/redo (CommandHistory class)
+├── services/mediaLibrary.ts     — file registry, import, enrichment,
+│                                  WAV extraction, restore-from-IndexedDB
+└── services/previewAudio.ts     — AudioContext playback synced to playhead
+```
+
+**Invariant:** the store state and the `CommandHistory` singleton must never
+desync — always mutate the project through `execute()` / `replaceProject()` /
+`resetToNewProject()`, never via `setState({ project })`. The store tests
+enforce this (`beforeEach` uses `replaceProject`).
+
 ---
 
 ## Notes for AI agents / new contributors
