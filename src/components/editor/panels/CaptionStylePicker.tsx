@@ -89,7 +89,7 @@ function StyleCard({
       {/* Legibility scrim so the name never fights the preview. */}
       <span
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-black/80 to-transparent"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-linear-to-t from-black/80 to-transparent"
       />
       <span className="absolute bottom-1.5 left-2 text-[10px] font-medium text-white">
         {style.name}

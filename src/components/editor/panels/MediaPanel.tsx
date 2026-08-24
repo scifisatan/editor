@@ -146,7 +146,7 @@ export default function MediaPanel() {
                       <div className="h-full w-full shimmer" />
                     )}
 
-                    <span className="absolute bottom-1.5 right-1.5 rounded-[5px] bg-black/75 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white backdrop-blur-sm">
+                    <span className="absolute bottom-1.5 right-1.5 rounded-[5px] bg-black/75 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white backdrop-blur-xs">
                       {formatTimecode(asset.metadata.durationUs, false)}
                     </span>
                   </div>

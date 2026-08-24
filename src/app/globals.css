@@ -1,6 +1,99 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+
+/* =========================================================================
+   Tailwind v4 theme — the CSS-first replacement for tailwind.config.ts.
+   Every value points at a design token defined in :root below, so the tokens
+   stay the single source of truth and utilities merely expose them.
+   ========================================================================= */
+@theme {
+  --color-bg: var(--bg);
+  --color-sunken: var(--bg-sunken);
+
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-surface-4: var(--surface-4);
+
+  --color-line-subtle: var(--line-subtle);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+
+  --color-ink: var(--text);
+  --color-ink-muted: var(--text-muted);
+  --color-ink-faint: var(--text-faint);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-press: var(--accent-press);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-line: var(--accent-line);
+
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-line: var(--danger-line);
+
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+
+  --color-track-video: var(--track-video);
+  --color-track-audio: var(--track-audio);
+  --color-track-caption: var(--track-caption);
+  --color-track-hook: var(--track-hook);
+  --color-track-cta: var(--track-cta);
+  --color-track-text: var(--track-text);
+
+  --radius-xs: var(--r-xs);
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
+
+  --shadow-e1: var(--shadow-1);
+  --shadow-e2: var(--shadow-2);
+  --shadow-e3: var(--shadow-3);
+  --shadow-glow: 0 0 0 1px var(--accent-line), 0 8px 28px -10px var(--accent-glow);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+
+  --text-2xs: 10px;
+  --text-2xs--line-height: 13px;
+  --text-2xs--letter-spacing: 0.01em;
+  --text-xs2: 11px;
+  --text-xs2--line-height: 15px;
+
+  --animate-fade-in: rc-fade-in 160ms var(--ease) both;
+  --animate-pop-in: rc-pop-in 180ms var(--ease-out) both;
+  --animate-rise: rc-rise 220ms var(--ease-out) both;
+  --animate-spin: rc-spin 700ms linear infinite;
+  --animate-breathe: rc-breathe 1.6s var(--ease) infinite;
+}
+
+/* `:root` below defines a design token also named --ease-out, and unlayered
+   declarations outrank @layer theme — so the `ease-out` utility would silently
+   inherit the springy token instead of Tailwind's curve. Declaring it inline
+   emits the literal value into the utility and leaves the token untouched. */
+@theme inline {
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+}
+
+/* v3 set the default border colour via `borderColor.DEFAULT`; v4 defaults the
+   `border` utility to currentColor, so restore the hairline token here. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--line);
+  }
+}
 
 /* =========================================================================
    Reelcut design tokens

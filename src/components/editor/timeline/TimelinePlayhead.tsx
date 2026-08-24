@@ -13,7 +13,7 @@ export default function TimelinePlayhead({
   heightRef,
 }: {
   pxPerUs: number;
-  heightRef: React.RefObject<HTMLDivElement>;
+  heightRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const playheadUs = useEditorStore((s) => s.playheadUs);
   const lineRef = useRef<HTMLDivElement>(null);

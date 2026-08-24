@@ -193,7 +193,7 @@ export default function TimelineTrackRow({
             className={cx(
               "group absolute top-[3px] bottom-[3px] overflow-hidden rounded-[5px]",
               "transition-shadow duration-150",
-              selected ? "z-[5]" : "",
+              selected ? "z-5" : "",
             )}
             style={{
               left,

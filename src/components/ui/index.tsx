@@ -218,7 +218,7 @@ export function Segmented<T extends string>({
           title={o.title}
           onClick={() => onChange(o.value)}
           className={cx(
-            "relative z-[1] inline-flex items-center justify-center px-2.5 rounded-sm font-medium",
+            "relative z-1 inline-flex items-center justify-center px-2.5 rounded-sm font-medium",
             "transition-colors duration-150",
             cell,
             o.value === value ? "text-ink" : "text-ink-muted hover:text-ink",
@@ -290,7 +290,7 @@ export function Field({
 
 const CONTROL =
   "w-full bg-surface-2 border border-line rounded-sm text-ink placeholder:text-ink-faint " +
-  "outline-none transition-colors duration-150 hover:border-line-strong " +
+  "outline-hidden transition-colors duration-150 hover:border-line-strong " +
   "focus:border-accent focus:bg-surface-3";
 
 export function TextInput({
