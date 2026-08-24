@@ -153,6 +153,7 @@ export default function TimelineTrackRow({
     <div
       className="relative border-b border-line-subtle"
       style={{ height }}
+      data-track-type={track.type}
       onPointerDown={() => onSelectClip(null)}
     >
       {/* Lane bed — a faint stripe so empty tracks still read as targets. */}
@@ -188,6 +189,7 @@ export default function TimelineTrackRow({
         return (
           <div
             key={clip.id}
+            data-clip-id={clip.id}
             className={cx(
               "group absolute top-[3px] bottom-[3px] overflow-hidden rounded-[5px]",
               "transition-shadow duration-150",

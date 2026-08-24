@@ -23,7 +23,7 @@ async function main() {
   });
   await sleep(2000);
   await page.evaluate(() => {
-    [...document.querySelectorAll("button")].find((b) => b.getAttribute("title") === "Play (Space)").click();
+    [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Play").click();
   });
   await sleep(1500);
   const hashes = [];

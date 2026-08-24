@@ -34,21 +34,18 @@ async function main() {
   console.log("→ clicked add button:", JSON.stringify(clicked));
   await sleep(1500);
 
-  // Check the AUDIO timeline row now has a clip (element with rounded-md inside the row)
+  // Check the audio lane now has a clip. Keyed on data attributes rather than
+  // class names, which describe styling and change with the design.
   const audioClipCount = await page.evaluate(() => {
-    const label = [...document.querySelectorAll("span")].find((s) => s.textContent?.trim() === "AUDIO");
-    if (!label) return -1;
-    const row = label.parentElement;
+    const row = document.querySelector('[data-track-type="audio"]');
     if (!row) return -1;
-    return [...row.children].filter(
-      (el) => el !== label && (el.className || "").toString().includes("rounded-md"),
-    ).length;
+    return row.querySelectorAll("[data-clip-id]").length;
   });
   console.log("→ AUDIO row clip count:", audioClipCount);
 
   // Play and confirm no errors (audio decode + preview scheduling)
   await page.evaluate(() => {
-    [...document.querySelectorAll("button")].find((b) => b.getAttribute("title") === "Play (Space)").click();
+    [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Play").click();
   });
   await sleep(2000);
   console.log("→ page errors:", errors.length ? errors : "none");
