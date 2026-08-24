@@ -5,6 +5,7 @@ import { useEditorStore } from "@/lib/stores/editorStore";
 import type { TimelineClip as ClipModel, TimelineTrack } from "@/lib/editor/model/types";
 import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
 import { cx } from "@/components/ui";
+import { IconVolumeMute } from "@/components/icons";
 
 export { TRACK_HEIGHTS };
 
@@ -38,6 +39,7 @@ export default function TimelineTrackRow({
   const playheadUs = useEditorStore((s) => s.playheadUs);
   const filmstrips = useEditorStore((s) => s.filmstrips);
   const waveforms = useEditorStore((s) => s.waveforms);
+  const mediaAssets = useEditorStore((s) => s.project.mediaAssets);
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
 
@@ -171,7 +173,17 @@ export default function TimelineTrackRow({
         const width = Math.max(6, durUs * pxPerUs);
         const selected = selectedClipId === clip.id;
         const thumbs = clip.assetId ? filmstrips[clip.assetId] : undefined;
-        const label = clip.caption?.text ?? clip.overlay?.text ?? "";
+        const assetName = clip.assetId
+          ? mediaAssets.find((a) => a.id === clip.assetId)?.name
+          : undefined;
+        const label =
+          clip.caption?.text ??
+          clip.overlay?.text ??
+          (track.type === "audio" ? assetName ?? "" : "");
+
+        // Gain is only meaningful on audio; show it rather than hide it.
+        const gain = clip.gain ?? 1;
+        const muted = track.type === "audio" && gain === 0;
 
         return (
           <div
@@ -227,7 +239,7 @@ export default function TimelineTrackRow({
                 peaks={waveforms[clip.assetId]}
                 width={width}
                 height={height - 6}
-                color="rgba(55, 211, 153, 0.6)"
+                color={`rgba(55, 211, 153, ${(0.22 + Math.min(gain, 2) * 0.29).toFixed(3)})`}
               />
             ) : null}
 
@@ -236,6 +248,15 @@ export default function TimelineTrackRow({
               <div className="pointer-events-none absolute inset-x-1.5 bottom-[3px] truncate text-[10px] font-medium leading-tight text-white/95 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
                 {label}
               </div>
+            )}
+
+            {muted && (
+              <span
+                className="pointer-events-none absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-danger"
+                title="Muted"
+              >
+                <IconVolumeMute size={10} />
+              </span>
             )}
 
             {/* Trim handles */}

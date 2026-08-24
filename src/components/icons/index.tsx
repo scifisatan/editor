@@ -186,6 +186,21 @@ export const IconMegaphone = (p: IconProps) => (
   </Svg>
 );
 
+export const IconVolume = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.4 9.4v5.2a1.5 1.5 0 0 0 1.5 1.5h1.9l4.4 3.6a.8.8 0 0 0 1.3-.6V4.9a.8.8 0 0 0-1.3-.6L7.8 7.9H5.9a1.5 1.5 0 0 0-1.5 1.5Z" />
+    <path d="M16.4 9.6a3.4 3.4 0 0 1 0 4.8" />
+    <path d="M18.9 7.1a6.9 6.9 0 0 1 0 9.8" />
+  </Svg>
+);
+
+export const IconVolumeMute = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.4 9.4v5.2a1.5 1.5 0 0 0 1.5 1.5h1.9l4.4 3.6a.8.8 0 0 0 1.3-.6V4.9a.8.8 0 0 0-1.3-.6L7.8 7.9H5.9a1.5 1.5 0 0 0-1.5 1.5Z" />
+    <path d="M16.6 10.2 20.8 14.4M20.8 10.2 16.6 14.4" />
+  </Svg>
+);
+
 export const IconMusic = (p: IconProps) => (
   <Svg {...p}>
     <path d="M9.2 17.6V6.1l10-1.9v11.5" />

@@ -278,3 +278,69 @@ describe("duration consistency", () => {
     expect(projectDurationUs(currentProject())).toBe(5_000_000);
   });
 });
+
+describe("clip gain (audio level)", () => {
+  function withAudioClip(gain?: number) {
+    const base = currentProject();
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: base.tracks.map((t) =>
+        t.type === "audio"
+          ? {
+              ...t,
+              clips: [
+                {
+                  id: "a1",
+                  startUs: 0,
+                  durationUs: 3_000_000,
+                  sourceStartUs: 0,
+                  sourceDurationUs: 3_000_000,
+                  assetId: "asset-audio",
+                  ...(gain === undefined ? {} : { gain }),
+                },
+              ],
+            }
+          : t,
+      ),
+    });
+  }
+
+  function audioClip() {
+    return currentProject()
+      .tracks.find((t) => t.type === "audio")!
+      .clips.find((c) => c.id === "a1")!;
+  }
+
+  it("sets the gain on the addressed clip", () => {
+    withAudioClip();
+    useEditorStore.getState().setClipGain("a1", 0.4);
+    expect(audioClip().gain).toBeCloseTo(0.4);
+  });
+
+  it("clamps out-of-range values — negative gain would invert phase downstream", () => {
+    withAudioClip();
+    useEditorStore.getState().setClipGain("a1", -3);
+    expect(audioClip().gain).toBe(0);
+
+    useEditorStore.getState().setClipGain("a1", 99);
+    expect(audioClip().gain).toBe(2);
+  });
+
+  it("is undoable like any other edit", () => {
+    withAudioClip(1);
+    useEditorStore.getState().setClipGain("a1", 0);
+    expect(audioClip().gain).toBe(0);
+
+    useEditorStore.getState().undo();
+    expect(audioClip().gain).toBe(1);
+
+    useEditorStore.getState().redo();
+    expect(audioClip().gain).toBe(0);
+  });
+
+  it("ignores an unknown clip id instead of throwing", () => {
+    withAudioClip(1);
+    expect(() => useEditorStore.getState().setClipGain("nope", 0.5)).not.toThrow();
+    expect(audioClip().gain).toBe(1);
+  });
+});

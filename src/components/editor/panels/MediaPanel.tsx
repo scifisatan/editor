@@ -7,6 +7,7 @@ import {
   playbackController,
 } from "@/lib/stores/editorStore";
 import { formatTimecode } from "@/lib/editor/model/defaults";
+import AudioClipInspector from "./AudioClipInspector";
 import {
   Button,
   EmptyState,
@@ -29,8 +30,15 @@ export default function MediaPanel() {
   const addAssetToTimeline = useEditorStore((s) => s.addAssetToTimeline);
   const removeAsset = useEditorStore((s) => s.removeAsset);
   const filmstrips = useEditorStore((s) => s.filmstrips);
+  const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+
+  // A selected audio clip gets its inspector here, since this panel already
+  // owns audio. Video clips are edited on the timeline itself.
+  const selectedAudioClipId = project.tracks
+    .find((t) => t.type === "audio")
+    ?.clips.find((c) => c.id === selectedClipId)?.id;
 
   const videos = project.mediaAssets.filter((a) => a.type === "video");
   const audios = project.mediaAssets.filter((a) => a.type === "audio");
@@ -248,6 +256,8 @@ export default function MediaPanel() {
           </div>
         )}
       </section>
+
+      {selectedAudioClipId && <AudioClipInspector clipId={selectedAudioClipId} />}
     </div>
   );
 }
