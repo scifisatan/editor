@@ -94,7 +94,7 @@ export default function Editor() {
       {toastMessage && (
         <div
           role="status"
-          className="fixed bottom-7 left-1/2 z-50 flex items-center gap-2.5 rounded-lg border border-line bg-surface-3 px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur animate-rise"
+          className="fixed bottom-7 left-1/2 z-50 flex items-center gap-2.5 rounded-lg border border-line bg-surface-3 px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
         >
           <IconInfo size={15} className="text-accent shrink-0" />
           {toastMessage}

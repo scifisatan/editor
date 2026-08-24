@@ -38,7 +38,7 @@ export default function EditorHeader() {
       <div className="mx-1 h-5 w-px bg-line-subtle" />
 
       <input
-        className="w-56 rounded-sm bg-transparent px-2.5 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-ink outline-none transition-colors hover:bg-surface-2 focus:bg-surface-2 focus:ring-1 focus:ring-accent-line"
+        className="w-56 rounded-sm bg-transparent px-2.5 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-ink outline-hidden transition-colors hover:bg-surface-2 focus:bg-surface-2 focus:ring-1 focus:ring-accent-line"
         value={project.name}
         onChange={(e) => renameProject(e.target.value)}
         aria-label="Project name"

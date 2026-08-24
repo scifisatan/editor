@@ -150,14 +150,14 @@ export default function VideoPreview() {
               aria-label="Play"
               className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/stage:opacity-100"
             >
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 pl-0.5 text-white backdrop-blur-sm ring-1 ring-white/20">
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 pl-0.5 text-white backdrop-blur-xs ring-1 ring-white/20">
                 <IconPlay size={22} />
               </span>
             </button>
           )}
 
           {/* Resolution badge */}
-          <span className="pointer-events-none absolute left-2 top-2 rounded-[5px] bg-black/55 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white/80 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover/stage:opacity-100">
+          <span className="pointer-events-none absolute left-2 top-2 rounded-[5px] bg-black/55 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white/80 opacity-0 backdrop-blur-xs transition-opacity duration-200 group-hover/stage:opacity-100">
             {project.canvas.width}×{project.canvas.height}
           </span>
         </div>
