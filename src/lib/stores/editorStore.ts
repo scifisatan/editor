@@ -225,8 +225,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   browserSupported: true,
 
   selectedClipId: null,
-  selectedClipIds: [],
-  selectedClipIds: [],
+      selectedClipIds: [],
   playheadUs: 0,
   zoom: 60,
   isPlaying: false,
@@ -271,10 +270,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       future: [],
       playheadUs: 0,
       selectedClipId: null,
-  selectedClipIds: [],
-    selectedClipIds: [],
-  selectedClipIds: [],
-    selectedClipIds: [],
       selectedClipIds: [],
     });
     previewAudio.stop();
@@ -291,10 +286,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       future: [],
       playheadUs: 0,
       selectedClipId: null,
-  selectedClipIds: [],
-    selectedClipIds: [],
-  selectedClipIds: [],
-    selectedClipIds: [],
       selectedClipIds: [],
     });
   },
@@ -896,10 +887,7 @@ async function hydrateFromSaved(
     waveforms,
     playheadUs: 0,
     selectedClipId: null,
-  selectedClipIds: [],
-    selectedClipIds: [],
-  selectedClipIds: [],
-    selectedClipIds: [],
+      selectedClipIds: [],
   });
 
   // Decode audio for preview playback.

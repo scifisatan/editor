@@ -14,8 +14,8 @@ import { cx } from "@/components/ui";
  * the preview: drag the body to move, drag a corner handle to scale
  * (aspect-locked, matching the compositor's uniform scaleX/scaleY).
  *
- * The rect math MUST mirror Compositor.drawImageCover + applyClipTransform:
- *   cover-fit around the canvas center → translate(x·W, y·H) → rotate → scale.
+ * The rect math MUST mirror Compositor.drawMediaLayer:
+ *   center at (W/2 + x·W, H/2 + y·H) → rotate → uniform cover·scale.
  * If the compositor changes, this changes with it.
  */
 
@@ -131,7 +131,7 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
 
     const onMove = (ev: PointerEvent) => {
       // Aspect-locked: corners drive scaleX and scaleY together, matching the
-      // compositor's single drawImageCover fit.
+      // compositor's single cover-fit scale in drawMediaLayer.
       const factor = Math.hypot(ev.clientX - centerX, ev.clientY - centerY) / origDist;
       const s = clamp(origScaleX * factor, MIN_SCALE, MAX_SCALE);
       commit(clipId, { scaleX: s, scaleY: origScaleY * (s / origScaleX) });

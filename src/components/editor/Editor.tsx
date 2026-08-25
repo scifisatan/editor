@@ -46,9 +46,24 @@ export default function Editor() {
           break;
         case "Delete":
         case "Backspace":
-          if (store.selectedClipId) {
+          if (store.selectedClipIds.length > 0) {
             e.preventDefault();
-            store.deleteClipById(store.selectedClipId);
+            store.deleteSelectedClips();
+          }
+          break;
+        case "a":
+        case "A":
+          if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            const ids = store.project.tracks.flatMap((t) =>
+              t.clips.map((c) => c.id),
+            );
+            store.selectClips(ids);
+          }
+          break;
+        case "Escape":
+          if (store.selectedClipIds.length > 0) {
+            store.setSelectedClip(null);
           }
           break;
         case "ArrowLeft":

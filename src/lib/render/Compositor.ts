@@ -12,6 +12,7 @@
  *   → captions → text overlays (hook/cta/text), also stacked per track.
  */
 import type { EditorProject } from "../editor/model/types";
+import { DEFAULT_TRANSFORM } from "../editor/model/types";
 import { getActiveClips } from "../editor/timeline/TimelineEngine";
 import { drawCaption, drawTextOverlay } from "./TextRenderer";
 import type { AnyCanvasCtx } from "./TextRenderer";
@@ -35,22 +36,36 @@ export interface RenderOptions {
   selectedClipId?: string;
 }
 
-export function drawImageCover(
-  ctx: AnyCanvasCtx,
-  bitmap: ImageBitmap,
-  canvasW: number,
-  canvasH: number,
-): void {
-  // Center the source on the canvas, then cover-fit around that center.
-  ctx.translate(canvasW / 2, canvasH / 2);
-  const scale = Math.max(canvasW / bitmap.width, canvasH / bitmap.height);
-  ctx.scale(scale, scale);
-  ctx.drawImage(bitmap as unknown as CanvasImageSource, -bitmap.width / 2, -bitmap.height / 2);
-}
-
 export function drawBackground(ctx: AnyCanvasCtx, w: number, h: number, color: string): void {
   ctx.fillStyle = color || "#000";
   ctx.fillRect(0, 0, w, h);
+}
+
+/**
+ * Paints one media layer (video frame or still image) with its spatial
+ * transform, cover-fit to the canvas.
+ *
+ * ORDER IS LOAD-BEARING: position the layer's CENTER first (in unscaled
+ * canvas space), then rotate, then scale around it. The shipped bug this
+ * guards against: centering via translate(W/2, H/2) AFTER the clip scale was
+ * already on the context stack multiplied the centering offset by the scale,
+ * so scaled overlays (PiP) drifted toward the top-left — on canvas AND in
+ * export, identically. The TransformGizmo's rect math assumes this order.
+ */
+export function drawMediaLayer(
+  ctx: AnyCanvasCtx,
+  width: number,
+  height: number,
+  bitmap: ImageBitmap,
+  transform?: EditorProject["tracks"][number]["clips"][number]["transform"],
+): void {
+  const t = { ...DEFAULT_TRANSFORM, ...transform };
+  const cover = Math.max(width / bitmap.width, height / bitmap.height);
+  ctx.translate(width / 2 + t.x * width, height / 2 + t.y * height);
+  ctx.rotate((t.rotation * Math.PI) / 180);
+  ctx.scale(t.scaleX * cover, t.scaleY * cover);
+  ctx.globalAlpha *= Math.min(1, Math.max(0, t.opacity));
+  ctx.drawImage(bitmap as unknown as CanvasImageSource, -bitmap.width / 2, -bitmap.height / 2);
 }
 
 /** Renders one complete frame of the project at `timeUs` (microseconds). */
@@ -94,8 +109,7 @@ export async function renderProject(
     const bitmap = bitmaps[i];
     if (!bitmap) return;
     ctx.save();
-    applyClipTransform(ctx, width, height, item.clip.transform);
-    drawImageCover(ctx, bitmap, width, height);
+    drawMediaLayer(ctx, width, height, bitmap, item.clip.transform);
     ctx.restore();
     // Ownership boundary: hand the frame back to the host once painted.
     options.releaseFrame?.(bitmap);
@@ -130,19 +144,6 @@ export async function renderProject(
   }
 
   ctx.restore();
-}
-
-function applyClipTransform(
-  ctx: AnyCanvasCtx,
-  width: number,
-  height: number,
-  transform?: EditorProject["tracks"][number]["clips"][number]["transform"],
-): void {
-  if (!transform) return;
-  ctx.translate(transform.x * width, transform.y * height);
-  ctx.rotate((transform.rotation * Math.PI) / 180);
-  ctx.scale(transform.scaleX, transform.scaleY);
-  ctx.globalAlpha *= Math.min(1, Math.max(0, transform.opacity));
 }
 
 
