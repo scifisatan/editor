@@ -9,6 +9,8 @@ export interface PlaybackHost {
   getPlayheadUs(): number;
   setPlayheadUs(us: number): void;
   getDurationUs(): number;
+  /** Timeline frame rate, used for frame-accurate stepping. */
+  getFps(): number;
   onPlaybackFrame(timeUs: number): void;
   setIsPlaying(playing: boolean): void;
 }
@@ -71,8 +73,9 @@ export class PlaybackController {
 
   stepFrames(n: number): void {
     this.pause();
-    const fps = 30;
-    const stepUs = Math.round(1_000_000 / fps);    const next = this.host.getPlayheadUs() + n * stepUs;
+    const fps = this.host.getFps() || 30;
+    const stepUs = Math.round(1_000_000 / fps);
+    const next = this.host.getPlayheadUs() + n * stepUs;
     this.seekTo(Math.min(this.host.getDurationUs(), Math.max(0, next)));
   }
 

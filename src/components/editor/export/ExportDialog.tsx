@@ -97,7 +97,7 @@ export default function ExportDialog({ onClose }: Props) {
       onClick={onClose}
     >
       <div
-        className="w-[420px] bg-[var(--panel)] border border-[var(--border)] rounded-2xl shadow-2xl p-6"
+        className="w-[min(92vw,440px)] bg-[var(--panel)] border border-[var(--border-strong)] rounded-2xl shadow-2xl p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-5">
@@ -154,29 +154,29 @@ export default function ExportDialog({ onClose }: Props) {
         )}
 
         {phase === "running" && (
-          <div className="space-y-4">
-            <div className="h-3 rounded-full bg-black/50 overflow-hidden">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--panel-raised)] p-4 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="eyebrow">Exporting video</p>
+                <p className="mt-1 text-sm font-medium">{progress?.phase === "audio" ? "Encoding audio" : "Rendering frames"}</p>
+              </div>
+              <span className="font-mono tabular-nums text-xl text-[var(--accent)]">{Math.round(ratio * 100)}%</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-black/50 overflow-hidden">
               <div
                 className="h-full btn-accent transition-all duration-200"
                 style={{ width: `${ratio * 100}%` }}
               />
             </div>
-            <div className="flex items-baseline justify-between text-xs">
-              <span className="font-mono tabular-nums">{Math.round(ratio * 100)}%</span>
-              <span className="text-[var(--text-dim)]">
-                {progress?.phase === "audio"
-                  ? "Encoding audio…"
-                  : `Rendering frame ${progress?.frameIndex ?? 0} / ${totalFrames}`}
-              </span>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-dim)]">
+              <span>{progress?.phase === "audio" ? "Finalizing soundtrack" : `Frame ${progress?.frameIndex ?? 0} of ${totalFrames}`}</span>
+              <span className="font-mono text-[var(--text-faint)]">{formatLabel || "Preparing format"}</span>
             </div>
-            <p className="text-[10px] text-[var(--text-dim)]">
-              Format: <span className="text-white">{formatLabel || "detecting…"}</span>
-            </p>
             <button
               onClick={() => exportServiceInstance.cancel()}
-              className="w-full rounded-xl py-2.5 text-sm font-semibold border border-[var(--border)] text-[var(--danger)] hover:bg-[var(--danger)]/10"
+              className="w-full rounded-lg py-2 text-xs font-semibold border border-[var(--border)] text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors"
             >
-              Cancel export
+              Stop export
             </button>
           </div>
         )}

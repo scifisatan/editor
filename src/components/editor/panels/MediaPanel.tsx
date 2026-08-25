@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useEditorStore, getFileForAsset, playbackController } from "@/lib/stores/editorStore";
 import { formatTimecode } from "@/lib/editor/model/defaults";
 
@@ -24,9 +24,10 @@ export default function MediaPanel() {
         if (e.dataTransfer.files.length) await importFiles(e.dataTransfer.files);
       }}
     >
-      <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-        Media
-      </h2>
+      <div>
+        <h2 className="text-base font-semibold tracking-[-0.03em]">Media library</h2>
+        <p className="text-[11px] leading-relaxed text-[var(--text-dim)] mt-1">Bring in your source clips and build the story from here.</p>
+      </div>
 
       <button
         onClick={() => fileInputRef.current?.click()}
@@ -35,11 +36,11 @@ export default function MediaPanel() {
           e.preventDefault();
           if (e.dataTransfer.files.length) await importFiles(e.dataTransfer.files);
         }}
-        className="w-full border border-dashed border-[var(--border)] rounded-xl px-4 py-6 text-sm text-[var(--text-dim)] hover:text-white hover:border-[var(--accent)] transition-colors"
+        className="w-full border border-dashed border-[var(--border-strong)] bg-[var(--panel-raised)]/60 rounded-2xl px-4 py-7 text-sm text-[var(--text-dim)] hover:text-white hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] transition-colors"
       >
-        <div className="text-2xl mb-2">＋</div>
-        <span className="font-medium">Import Media</span>
-        <p className="text-[11px] mt-1.5 opacity-70">
+        <div className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel-2)] flex items-center justify-center mx-auto mb-2.5 text-xl text-[var(--accent)]">＋</div>
+        <span className="font-semibold">Import media</span>
+        <p className="text-[11px] mt-1.5 text-[var(--text-faint)]">
           Drop video or audio here · MP4 · WebM
         </p>
       </button>
@@ -61,7 +62,7 @@ export default function MediaPanel() {
           return (
             <div
               key={asset.id}
-              className="group bg-[var(--panel-2)] border border-[var(--border)] rounded-xl overflow-hidden hover:border-white/20 transition-colors"
+            className="group bg-[var(--panel-raised)] border border-[var(--border)] rounded-xl overflow-hidden hover:border-[var(--border-strong)] transition-colors"
             >
               <div className="aspect-video bg-black relative flex items-center justify-center">
                 {thumb ? (
@@ -94,13 +95,7 @@ export default function MediaPanel() {
                   >
                     Add to timeline
                   </button>
-                  <button
-                    onClick={() => removeAsset(asset.id)}
-                    title="Remove asset"
-                    className="px-2 rounded-md text-[var(--text-dim)] hover:text-[var(--danger)] hover:bg-white/5 text-xs"
-                  >
-                    ✕
-                  </button>
+                  <RemoveAssetButton assetId={asset.id} onRemove={removeAsset} />
                 </div>
               </div>
             </div>
@@ -112,7 +107,7 @@ export default function MediaPanel() {
         {audios.map((asset) => (
           <div
             key={asset.id}
-            className="bg-[var(--panel-2)] border border-[var(--border)] rounded-xl p-2.5 flex items-center gap-2"
+          className="bg-[var(--panel-raised)] border border-[var(--border)] rounded-xl p-2.5 flex items-center gap-2"
           >
             <div className="w-8 h-8 rounded-lg bg-black/40 flex items-center justify-center text-sm">
               🎵
@@ -123,12 +118,7 @@ export default function MediaPanel() {
                 {formatTimecode(asset.metadata.durationUs)}
               </p>
             </div>
-            <button
-              onClick={() => removeAsset(asset.id)}
-              className="px-1.5 text-[var(--text-dim)] hover:text-[var(--danger)] text-xs"
-            >
-              ✕
-            </button>
+            <RemoveAssetButton assetId={asset.id} onRemove={removeAsset} />
           </div>
         ))}
       </MediaSection>
@@ -149,8 +139,8 @@ function MediaSection({
 }) {
   return (
     <div>
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)] mb-2">
-        {title}
+      <h3 className="eyebrow flex items-center justify-between mb-2">
+        <span>{title}</span><span className="text-[var(--text-faint)] tabular-nums">{count}</span>
       </h3>
       {count === 0 ? (
         <p className="text-[11px] text-[var(--text-dim)]">{emptyText}</p>
@@ -158,5 +148,58 @@ function MediaSection({
         <div className="space-y-3">{children}</div>
       )}
     </div>
+  );
+}
+
+/**
+ * Removing an asset also deletes every clip cut from it, which is not
+ * recoverable from the media list alone — so the button asks first and says
+ * exactly what will go.
+ */
+function RemoveAssetButton({
+  assetId,
+  onRemove,
+}: {
+  assetId: string;
+  onRemove: (assetId: string) => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const clipCount = useEditorStore((s) =>
+    s.project.tracks.reduce(
+      (n, track) => n + track.clips.filter((c) => c.assetId === assetId).length,
+      0,
+    ),
+  );
+
+  if (!confirming) {
+    return (
+      <button
+        onClick={() => setConfirming(true)}
+        title="Remove asset"
+        aria-label="Remove asset"
+        className="px-2 rounded-md text-[var(--text-dim)] hover:text-[var(--danger)] hover:bg-white/5 text-xs"
+      >
+        ✕
+      </button>
+    );
+  }
+
+  return (
+    <span className="flex items-center gap-1.5">
+      <button
+        onClick={() => onRemove(assetId)}
+        className="px-2 py-1 rounded-md bg-[var(--danger)] text-[11px] font-semibold text-black"
+      >
+        {clipCount > 0
+          ? `Remove + ${clipCount} clip${clipCount === 1 ? "" : "s"}`
+          : "Remove"}
+      </button>
+      <button
+        onClick={() => setConfirming(false)}
+        className="px-1.5 py-1 rounded-md text-[11px] text-[var(--text-dim)] hover:text-white"
+      >
+        Cancel
+      </button>
+    </span>
   );
 }

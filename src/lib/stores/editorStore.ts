@@ -124,6 +124,7 @@ export const playbackController = new PlaybackController({
   getPlayheadUs: () => useEditorStore.getState().playheadUs,
   setPlayheadUs: (us) => useEditorStore.getState()._setPlayhead(us),
   getDurationUs: () => projectDurationUs(useEditorStore.getState().project),
+  getFps: () => useEditorStore.getState().project.canvas.fps,
   onPlaybackFrame: () => {
     /* preview component subscribes to playheadUs changes */
   },
@@ -148,14 +149,33 @@ function scheduleAutosave(): void {
   }, 900);
 }
 
-function persistMediaAssets(project: EditorProject): void {
-  for (const asset of project.mediaAssets) {
-    const file = mediaFileRegistry.get(asset.id);
-    if (!file) continue;
-    import("../editor/persistence/ProjectRepository").then(({ mediaRepository }) =>
-      mediaRepository.putMedia({ asset, file }).catch(() => {}),
-    );
-  }
+/**
+ * Writes one asset's source file to IndexedDB. Called on import only — never
+ * from the mutation path, where it would rewrite every source video on every
+ * keystroke.
+ */
+function persistMediaAsset(asset: MediaAsset): void {
+  const file = mediaFileRegistry.get(asset.id);
+  if (!file) return;
+  void import("../editor/persistence/ProjectRepository").then(({ mediaRepository }) =>
+    mediaRepository.putMedia({ asset, file }).catch(() => {}),
+  );
+}
+
+function forgetMediaAsset(assetId: string): void {
+  void import("../editor/persistence/ProjectRepository").then(({ mediaRepository }) =>
+    mediaRepository.deleteMedia(assetId).catch(() => {}),
+  );
+}
+
+/** Consecutive same-key commands collapse into one history entry. */
+const COALESCE_WINDOW_MS = 700;
+let lastCoalesceKey: string | undefined;
+let lastCommitAtMs = 0;
+
+function resetCoalescing(): void {
+  lastCoalesceKey = undefined;
+  lastCommitAtMs = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -222,20 +242,31 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   execute(command) {
     const { project, past } = get();
     const draft = structuredClone(project) as EditorProject;
-    command.apply(draft);
+    // A command that returns false is rejected outright: the draft is dropped
+    // and history is untouched, so a no-op can never disturb undo or redo.
+    if (command.apply(draft) === false) return;
     draft.updatedAt = Date.now();
+
+    const now = Date.now();
+    const coalesce =
+      command.coalesceKey !== undefined &&
+      command.coalesceKey === lastCoalesceKey &&
+      now - lastCommitAtMs < COALESCE_WINDOW_MS;
+    lastCoalesceKey = command.coalesceKey;
+    lastCommitAtMs = now;
+
     set({
       project: draft,
-      past: [...past.slice(-49), project],
+      past: coalesce ? past : [...past.slice(-49), project],
       future: [],
     });
     scheduleAutosave();
-    persistMediaAssets(draft);
   },
 
   undo() {
     const { past, project, future } = get();
     if (past.length === 0) return;
+    resetCoalescing();
     const previous = past[past.length - 1];
     set({
       project: previous,
@@ -248,6 +279,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   redo() {
     const { future, project, past } = get();
     if (future.length === 0) return;
+    resetCoalescing();
     const next = future[0];
     set({
       project: next,
@@ -297,6 +329,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
             draft.mediaAssets.push(asset);
           },
         });
+        persistMediaAsset(asset);
 
         // Background enrichment: filmstrip + waveform.
         void enrichAsset(asset, file, set, get);
@@ -344,6 +377,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       },
     });
     mediaFileRegistry.delete(assetId);
+    forgetMediaAsset(assetId);
     MediaEngine.destroySession(assetId);
   },
 
@@ -353,15 +387,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   splitSelectedAtPlayhead() {
     const { selectedClipId, playheadUs } = get();
-    if (!selectedClipId) return;
+    if (!selectedClipId) {
+      get().showToast("Select a clip to split.");
+      return;
+    }
     let ok = false;
     get().execute({
       label: "Split clip",
       apply(draft) {
         ok = !!splitClipAt(draft, selectedClipId, playheadUs);
+        return ok;
       },
     });
-    if (!ok) get().undo(); // no-op command — roll back history entry
+    if (!ok) get().showToast("Move the playhead inside the clip to split it.");
   },
 
   deleteClipById(clipId) {
@@ -377,6 +415,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   moveClip(clipId, newStartUs) {
     get().execute({
       label: "Move clip",
+      coalesceKey: `move:${clipId}`,
       apply(draft) {
         opMoveClip(draft, clipId, newStartUs);
       },
@@ -386,6 +425,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   trimClip(clipId, opts) {
     get().execute({
       label: "Trim clip",
+      coalesceKey: `trim:${clipId}`,
       apply(draft) {
         opTrimClip(draft, clipId, opts);
       },
@@ -398,14 +438,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       label: "Merge captions",
       apply(draft) {
         ok = opMergeCaptions(draft, clipAId, clipBId);
+        return ok;
       },
     });
-    if (!ok) get().undo();
+    if (!ok) get().showToast("Captions must be adjacent on the same track to merge.");
   },
 
   updateCaptionText(clipId, text) {
     get().execute({
       label: "Edit caption",
+      coalesceKey: `caption-text:${clipId}`,
       apply(draft) {
         const found = findClip(draft, clipId);
         if (found?.clip.caption) found.clip.caption.text = text;
@@ -416,6 +458,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   updateOverlay(clipId, patch) {
     get().execute({
       label: "Edit overlay",
+      coalesceKey: `overlay:${clipId}:${Object.keys(patch).join(",")}`,
       apply(draft) {
         const found = findClip(draft, clipId);
         if (found?.clip.overlay) Object.assign(found.clip.overlay, patch);
@@ -426,6 +469,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   updateOverlayStyle(clipId, patch) {
     get().execute({
       label: "Style overlay",
+      coalesceKey: `overlay-style:${clipId}:${Object.keys(patch).join(",")}`,
       apply(draft) {
         const found = findClip(draft, clipId);
         if (found?.clip.overlay) Object.assign(found.clip.overlay.style, patch);
@@ -517,6 +561,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   updateCaptionStyle(patch) {
     get().execute({
       label: "Customize caption style",
+      coalesceKey: `caption-style:${Object.keys(patch).join(",")}`,
       apply(draft) {
         const style = draft.captionStyles.find((s) => s.id === draft.captionStyleId);
         if (style) Object.assign(style, patch);

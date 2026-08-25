@@ -1,10 +1,16 @@
 "use client";
 
+import { useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import CaptionStylePicker from "./CaptionStylePicker";
 import CaptionInspector from "./CaptionInspector";
+import HookPanel from "./HookPanel";
+import CTAPanel from "./CTAPanel";
+
+type TextTool = "captions" | "hooks" | "cta";
 
 export default function CaptionPanel() {
+  const [activeTool, setActiveTool] = useState<TextTool>("captions");
   const generating = useEditorStore((s) => s.generatingCaptions);
   const generateCaptions = useEditorStore((s) => s.generateCaptions);
   const captionMockNotice = useEditorStore((s) => s.captionMockNotice);
@@ -23,10 +29,32 @@ export default function CaptionPanel() {
 
   return (
     <div className="space-y-5">
-      <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-        Captions
-      </h2>
+      <div>
+        <h2 className="text-base font-semibold tracking-[-0.03em]">Text studio</h2>
+        <p className="text-[11px] leading-relaxed text-[var(--text-dim)] mt-1">Captions, opening hooks, and end cards in one editing space.</p>
+      </div>
 
+      <div className="grid grid-cols-3 p-1 rounded-xl bg-black/20 border border-[var(--border)]">
+        {([
+          ["captions", "Captions"],
+          ["hooks", "Hooks"],
+          ["cta", "CTA"],
+        ] as Array<[TextTool, string]>).map(([tool, label]) => (
+          <button
+            key={tool}
+            onClick={() => setActiveTool(tool)}
+            className={`rounded-lg py-1.5 text-[10px] font-semibold transition-colors ${
+              activeTool === tool
+                ? "bg-[var(--panel-hover)] text-white shadow-sm"
+                : "text-[var(--text-dim)] hover:text-white"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {activeTool === "captions" && <>
       <button
         onClick={() => void generateCaptions("auto")}
         disabled={generating}
@@ -81,6 +109,10 @@ export default function CaptionPanel() {
       <CaptionStylePicker />
 
       {inspected?.caption && <CaptionInspector clipId={inspected.id} />}
+      </>}
+
+      {activeTool === "hooks" && <HookPanel compact />}
+      {activeTool === "cta" && <CTAPanel compact />}
     </div>
   );
 }

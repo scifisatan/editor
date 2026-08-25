@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import type { TimelineClip as ClipModel, TimelineTrack, TrackType } from "@/lib/editor/model/types";
+import { MIN_CLIP_DURATION_US } from "@/lib/editor/timeline/TimelineOperations";
 
 const TRACK_COLORS: Record<TrackType, { bg: string; border: string; label: string }> = {
   video: { bg: "#1d2b4a", border: "#3e6bff", label: "VIDEO" },
@@ -30,6 +31,8 @@ interface DragState {
   origDurationUs: number;
   previewStartUs: number;
   previewDurationUs: number;
+  /** Timeline position the drag locked onto, if any — drawn as a guide. */
+  snappedUs: number | null;
 }
 
 /**
@@ -72,7 +75,8 @@ export default function TimelineTrackRow({
   })();
 
   const snapThresholdUs = Math.round(10 / pxPerUs);
-  const snapTo = (us: number): number => {
+  /** Nearest snap point within the threshold, or the value unchanged. */
+  const snapResult = (us: number): { us: number; snapped: boolean } => {
     let best = us;
     let bestDist = Infinity;
     for (const p of snapPoints) {
@@ -82,8 +86,11 @@ export default function TimelineTrackRow({
         best = p;
       }
     }
-    return bestDist <= snapThresholdUs ? best : us;
+    return bestDist <= snapThresholdUs
+      ? { us: best, snapped: true }
+      : { us, snapped: false };
   };
+  const snapTo = (us: number): number => snapResult(us).us;
 
   const beginDrag = (
     e: React.PointerEvent,
@@ -100,6 +107,7 @@ export default function TimelineTrackRow({
       origDurationUs: clip.durationUs,
       previewStartUs: clip.startUs,
       previewDurationUs: clip.durationUs,
+      snappedUs: null,
     };
     dragRef.current = state;
     setDrag(state);
@@ -112,28 +120,43 @@ export default function TimelineTrackRow({
       let nextStart = cur.origStartUs;
       let nextDur = cur.origDurationUs;
 
+      let snappedUs: number | null = null;
+
       if (mode === "move") {
         nextStart = Math.max(0, cur.origStartUs + deltaUs);
-        // Snap by clip start and end.
-        const snappedStart = snapTo(nextStart);
-        const snappedEnd = snapTo(nextStart + nextDur);
-        if (Math.abs(snappedStart - nextStart) <= Math.abs(snappedEnd - (nextStart + nextDur))) {
-          nextStart = snappedStart;
+        // Snap by whichever edge — start or end — lands closer to a guide.
+        const start = snapResult(nextStart);
+        const end = snapResult(nextStart + nextDur);
+        const startGap = Math.abs(start.us - nextStart);
+        const endGap = Math.abs(end.us - (nextStart + nextDur));
+        if (startGap <= endGap) {
+          if (start.snapped) snappedUs = start.us;
+          nextStart = start.us;
         } else {
-          nextStart = Math.max(0, snappedEnd - nextDur);
+          if (end.snapped) snappedUs = end.us;
+          nextStart = Math.max(0, end.us - nextDur);
         }
       } else if (mode === "trim-start") {
-        const minDur = Math.min(cur.origDurationUs - 100_000, cur.origStartUs + cur.origDurationUs);
+        const minDur = Math.min(cur.origDurationUs - MIN_CLIP_DURATION_US, cur.origStartUs + cur.origDurationUs);
         let newStart = Math.max(0, Math.min(minDur, cur.origStartUs + deltaUs));
-        newStart = snapTo(newStart);
-        newStart = Math.max(0, Math.min(newStart, cur.origStartUs + cur.origDurationUs - 100_000));
+        const snappedStart = snapResult(newStart);
+        if (snappedStart.snapped) snappedUs = snappedStart.us;
+        newStart = snappedStart.us;
+        newStart = Math.max(0, Math.min(newStart, cur.origStartUs + cur.origDurationUs - MIN_CLIP_DURATION_US));
         nextDur = cur.origStartUs + cur.origDurationUs - newStart;
         nextStart = newStart;
       } else if (mode === "trim-end") {
-        nextDur = Math.max(100_000, snapTo(cur.origStartUs + cur.origDurationUs + deltaUs) - cur.origStartUs);
+        const snappedEnd = snapResult(cur.origStartUs + cur.origDurationUs + deltaUs);
+        if (snappedEnd.snapped) snappedUs = snappedEnd.us;
+        nextDur = Math.max(MIN_CLIP_DURATION_US, snappedEnd.us - cur.origStartUs);
       }
 
-      const updated: DragState = { ...cur, previewStartUs: nextStart, previewDurationUs: nextDur };
+      const updated: DragState = {
+        ...cur,
+        previewStartUs: nextStart,
+        previewDurationUs: nextDur,
+        snappedUs,
+      };
       dragRef.current = updated;
       setDrag(updated);
     };
@@ -167,6 +190,14 @@ export default function TimelineTrackRow({
       style={{ height }}
       onPointerDown={() => onSelectClip(null)}
     >
+      {/* Snap guide — shows the edge the drag locked onto */}
+      {drag?.snappedUs != null && (
+        <div
+          className="absolute top-0 bottom-0 w-px bg-[var(--accent)] z-[6] pointer-events-none"
+          style={{ left: drag.snappedUs * pxPerUs }}
+        />
+      )}
+
       {/* Row label */}
       <span
         className="absolute left-2 top-1 z-10 text-[9px] font-bold tracking-wider pointer-events-none"

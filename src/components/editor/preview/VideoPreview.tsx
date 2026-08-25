@@ -78,12 +78,22 @@ export default function VideoPreview() {
 
   const togglePlay = useCallback(() => playbackController.toggle(), []);
   const durationUs = projectDurationUs(project);
+  const displayRatio = `${project.canvas.width} × ${project.canvas.height}`;
+  const isEmpty = project.tracks.every((t) => t.clips.length === 0);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col items-center justify-center checkerboard p-4 gap-3">
-      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center">
+    <section className="editor-surface flex-1 min-h-0 flex flex-col p-3 sm:p-5 gap-3">
+      <div className="flex items-center justify-between shrink-0 px-1">
+        <div className="flex items-center gap-2.5">
+          <span className="eyebrow">Preview</span>
+          <span className="w-1 h-1 rounded-full bg-[var(--text-faint)]" />
+          <span className="text-[10px] text-[var(--text-dim)] font-mono tabular-nums">{displayRatio}</span>
+        </div>
+        <span className="text-[10px] text-[var(--text-faint)] hidden sm:inline">Click the canvas to play or pause</span>
+      </div>
+      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center checkerboard rounded-2xl border border-[var(--border)] shadow-inner shadow-black/20 overflow-hidden p-4">
         <div
-          className="relative max-w-full max-h-full shadow-2xl rounded-lg overflow-hidden border border-[var(--border)] bg-black"
+          className="relative max-w-full max-h-full shadow-2xl shadow-black/50 rounded-xl overflow-hidden border border-[#44525b] bg-black ring-1 ring-white/5"
           style={{
             aspectRatio: `${project.canvas.width} / ${project.canvas.height}`,
             width:
@@ -92,6 +102,16 @@ export default function VideoPreview() {
               project.canvas.height > project.canvas.width ? "100%" : "auto",
           }}
         >
+          {isEmpty && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-center px-6 pointer-events-none">
+              <span className="text-[var(--text-dim)] text-sm font-medium">
+                Nothing on the timeline yet
+              </span>
+              <span className="text-[11px] text-[var(--text-faint)] leading-relaxed max-w-[24ch]">
+                Import a video to see it composed here, captions and all.
+              </span>
+            </div>
+          )}
           <canvas
             ref={canvasRef}
             width={project.canvas.width}
@@ -103,22 +123,22 @@ export default function VideoPreview() {
       </div>
 
       {/* Transport */}
-      <div className="flex items-center gap-2 shrink-0">
-        <TransportButton label="⏮" title="Restart" onClick={() => playbackController.restart()} />
-        <TransportButton label="◀|" title="Previous frame" onClick={() => playbackController.stepFrames(-1)} />
+      <div className="flex items-center justify-center gap-1.5 shrink-0 rounded-xl border border-[var(--border)] bg-[var(--panel)] px-2 py-1.5 shadow-lg shadow-black/10">
+        <TransportButton label="↺" title="Restart" onClick={() => playbackController.restart()} />
+        <TransportButton label="‹" title="Previous frame" onClick={() => playbackController.stepFrames(-1)} />
         <button
           onClick={togglePlay}
-          className="btn-accent w-10 h-10 rounded-full text-base flex items-center justify-center"
+          className="btn-accent w-10 h-10 rounded-lg text-sm flex items-center justify-center transition-all"
           title={isPlaying ? "Pause (Space)" : "Play (Space)"}
         >
           {isPlaying ? "❚❚" : "▶"}
         </button>
-        <TransportButton label="|▶" title="Next frame" onClick={() => playbackController.stepFrames(1)} />
-        <span className="ml-2 text-xs font-mono text-[var(--text-dim)]">
-          {(playhead / 1e6).toFixed(2)} / {(durationUs / 1e6).toFixed(2)}s
+        <TransportButton label="›" title="Next frame" onClick={() => playbackController.stepFrames(1)} />
+        <span className="ml-2 pl-2 border-l border-[var(--border)] text-[11px] font-mono tabular-nums text-[var(--text-dim)]">
+          <span className="text-white">{(playhead / 1e6).toFixed(2)}</span> / {(durationUs / 1e6).toFixed(2)}
         </span>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -135,7 +155,7 @@ function TransportButton({
     <button
       onClick={onClick}
       title={title}
-      className="w-9 h-9 rounded-lg bg-[var(--panel-2)] border border-[var(--border)] text-xs text-[var(--text-dim)] hover:text-white hover:border-white/25 transition-colors"
+      className="w-8 h-8 rounded-lg text-base leading-none bg-[var(--panel-2)] border border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:bg-[var(--panel-hover)] hover:border-[var(--border-strong)] transition-colors"
     >
       {label}
     </button>

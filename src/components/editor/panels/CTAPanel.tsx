@@ -14,7 +14,7 @@ const GOALS = [
   { id: "custom", label: "Custom" },
 ] as const;
 
-export default function CTAPanel() {
+export default function CTAPanel({ compact = false }: { compact?: boolean }) {
   const [goal, setGoal] = useState<string>("follow");
   const [customGoal, setCustomGoal] = useState("");
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -30,16 +30,16 @@ export default function CTAPanel() {
   const ctaClips = project.tracks.find((t) => t.type === "cta")?.clips ?? [];
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-          CTA
-        </h2>
+    <div className={compact ? "space-y-4" : "space-y-5"}>
+      {!compact && <div>
+        <h2 className="text-base font-semibold tracking-[-0.03em]">Call to action</h2>
         <p className="text-[11px] text-[var(--text-dim)] mt-1 leading-relaxed">
           End your video with one clear call-to-action. Placed near the end of
           the timeline.
         </p>
-      </div>
+      </div>}
+
+      {compact && <p className="text-[11px] text-[var(--text-dim)] leading-relaxed">Finish the story with one clear action your viewer can take.</p>}
 
       <div>
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)] mb-2">
@@ -108,11 +108,12 @@ export default function CTAPanel() {
         return (
           <div
             key={clip.id}
-            className="border border-[var(--border)] rounded-xl p-3.5 bg-[var(--panel-2)] space-y-2.5"
+            className="border border-[var(--border)] rounded-2xl p-3 bg-[var(--panel-raised)] space-y-3 shadow-sm"
           >
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-              CTA on timeline
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="eyebrow">CTA overlay</h3>
+              <span className="text-[10px] font-mono text-[var(--accent)]">{(clip.startUs / 1e6).toFixed(1)}s</span>
+            </div>
             <input
               value={overlay.text}
               onChange={(e) => updateOverlay(clip.id, { text: e.target.value })}
@@ -151,7 +152,7 @@ export default function CTAPanel() {
                 />
               </label>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-y border-[var(--border)] py-2.5">
               <ColorField
                 label="Background"
                 value={overlay.style.backgroundColor ?? "#FF2D55E6"}

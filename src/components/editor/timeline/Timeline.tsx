@@ -20,6 +20,7 @@ export default function Timeline() {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const durationUs = Math.max(projectDurationUs(project), 0);
+  const isEmpty = project.tracks.every((t) => t.clips.length === 0);
   const viewDurationUs = Math.max(
     durationUs + 10_000_000,
     MIN_VIEWPORT_SECONDS * 1_000_000,
@@ -50,16 +51,21 @@ export default function Timeline() {
   }, [playheadUs, pxPerUs]);
 
   return (
-    <section className="h-64 shrink-0 border-t border-[var(--border)] bg-[var(--panel)] flex flex-col min-h-0 z-10">
+    <section className="h-72 shrink-0 border-t border-[var(--border)] bg-[var(--panel)] flex flex-col min-h-0 z-10 shadow-[0_-12px_30px_rgba(0,0,0,0.15)]">
       {/* Toolbar */}
-      <div className="h-10 flex items-center gap-2 px-3 border-b border-[var(--border)] bg-[var(--panel)]">
+      <div className="h-12 shrink-0 flex items-center gap-2 px-3 sm:px-4 border-b border-[var(--border)] bg-[var(--panel-raised)]">
+        <div className="hidden sm:flex items-center gap-2 mr-2">
+          <span className="eyebrow text-[9px]">Timeline</span>
+          <span className="w-1 h-1 rounded-full bg-[var(--text-faint)]" />
+          <span className="text-[10px] text-[var(--text-faint)]">{orderedTracks.length} tracks</span>
+        </div>
         <button
           onClick={() => useEditorStore.getState().splitSelectedAtPlayhead()}
           disabled={!selectedClipId}
           title="Split at playhead (S)"
-          className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:border-white/25 disabled:opacity-30"
+          className="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:bg-[var(--panel-hover)] hover:border-[var(--border-strong)] disabled:opacity-30 transition-colors"
         >
-          ✂ Split
+          <span className="inline-flex items-center gap-1.5"><svg viewBox="0 0 24 24" fill="none" className="w-3.5 h-3.5" aria-hidden="true"><circle cx="6.5" cy="7" r="2.2" stroke="currentColor" strokeWidth="1.8" /><circle cx="6.5" cy="17" r="2.2" stroke="currentColor" strokeWidth="1.8" /><path d="m8.5 8.5 10 6M8.5 15.5l10-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>Split</span>
         </button>
         <button
           onClick={() => {
@@ -68,24 +74,24 @@ export default function Timeline() {
           }}
           disabled={!selectedClipId}
           title="Delete selected clip (Del)"
-          className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:border-white/25 disabled:opacity-30"
+          className="inline-flex px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-[var(--border)] text-[var(--text-dim)] hover:text-white hover:bg-[var(--panel-hover)] hover:border-[var(--border-strong)] disabled:opacity-30 transition-colors"
         >
-          Delete
+          <span className="inline-flex items-center gap-1.5"><svg viewBox="0 0 24 24" fill="none" className="w-3.5 h-3.5" aria-hidden="true"><path d="M4 7h16M10 11v5M14 11v5M9 4h6l1 3H8l1-3Zm-3 3 1 13h10l1-13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>Delete</span>
         </button>
 
-        <span className="text-[10px] text-[var(--text-dim)] ml-2 hidden lg:inline">
-          Space play · S split · Del delete · ←/→ step frames
+        <span className="text-[10px] text-[var(--text-faint)] ml-2 hidden xl:inline">
+          Space to play · S to split · Delete to remove
         </span>
 
         <div className="flex-1" />
 
-        <span className="text-[10px] font-mono text-[var(--text-dim)] tabular-nums">
-          {(playheadUs / 1e6).toFixed(2)}s
+        <span className="text-[10px] font-mono text-[var(--text-dim)] tabular-nums whitespace-nowrap">
+          <span className="text-[var(--accent)]">{(playheadUs / 1e6).toFixed(2)}</span>s
         </span>
         <div className="w-px h-5 bg-[var(--border)]" />
         <button
           onClick={() => setZoom(zoom / 1.4)}
-          className="w-7 h-7 rounded-md text-[var(--text-dim)] hover:text-white hover:bg-white/10"
+          className="w-7 h-7 rounded-md text-[var(--text-dim)] hover:text-white hover:bg-[var(--panel-hover)]"
         >
           −
         </button>
@@ -95,19 +101,29 @@ export default function Timeline() {
           max={300}
           value={zoom}
           onChange={(e) => setZoom(Number(e.target.value))}
-          className="w-28"
+          className="w-16 sm:w-24"
           title="Timeline zoom"
         />
         <button
           onClick={() => setZoom(zoom * 1.4)}
-          className="w-7 h-7 rounded-md text-[var(--text-dim)] hover:text-white hover:bg-white/10"
+          className="w-7 h-7 rounded-md text-[var(--text-dim)] hover:text-white hover:bg-[var(--panel-hover)]"
         >
           +
         </button>
       </div>
 
       {/* Scrollable timeline */}
-      <div ref={scrollRef} className="flex-1 overflow-x-auto overflow-y-hidden min-h-0 relative">
+      <div ref={scrollRef} className="flex-1 overflow-x-auto overflow-y-hidden min-h-0 relative bg-[#0d1317]">
+        {isEmpty && (
+          <div className="absolute inset-0 z-[15] flex items-center justify-center pointer-events-none">
+            <p className="text-[11px] text-[var(--text-faint)] text-center leading-relaxed px-4">
+              Your timeline is empty.
+              <br />
+              Import a clip from the Media panel, then choose{" "}
+              <span className="text-[var(--text-dim)]">Add to timeline</span>.
+            </p>
+          </div>
+        )}
         <div style={{ width: contentWidth }} className="relative min-h-full">
           <TimelineRuler
             widthUs={viewDurationUs}

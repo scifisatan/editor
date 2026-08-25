@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 
-export default function HookPanel() {
+export default function HookPanel({ compact = false }: { compact?: boolean }) {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [context, setContext] = useState("");
@@ -19,16 +19,16 @@ export default function HookPanel() {
     project.tracks.find((t) => t.type === "hook")?.clips ?? [];
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-          Hooks
-        </h2>
+    <div className={compact ? "space-y-4" : "space-y-5"}>
+      {!compact && <div>
+        <h2 className="text-base font-semibold tracking-[-0.03em]">Hooks</h2>
         <p className="text-[11px] text-[var(--text-dim)] mt-1 leading-relaxed">
           Attention-grabbing openers generated from your transcript. Placed at
           0–3s on the hook track.
         </p>
-      </div>
+      </div>}
+
+      {compact && <p className="text-[11px] text-[var(--text-dim)] leading-relaxed">Generate a concise opener, then tune its timing and position without leaving the text workflow.</p>}
 
       <textarea
         value={context}
@@ -79,11 +79,12 @@ export default function HookPanel() {
         return (
           <div
             key={clip.id}
-            className="border border-[var(--border)] rounded-xl p-3.5 bg-[var(--panel-2)] space-y-2.5"
+            className="border border-[var(--border)] rounded-2xl p-3 bg-[var(--panel-raised)] space-y-3 shadow-sm"
           >
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-              Hook on timeline
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="eyebrow">Hook overlay</h3>
+              <span className="text-[10px] font-mono text-[var(--accent)]">{(clip.startUs / 1e6).toFixed(1)}s</span>
+            </div>
             <input
               value={overlay.text}
               onChange={(e) => updateOverlay(clip.id, { text: e.target.value })}
@@ -122,7 +123,7 @@ export default function HookPanel() {
                 />
               </label>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-y border-[var(--border)] py-2.5">
               <ColorField
                 value={overlay.style.color}
                 onChange={(color) => updateOverlayStyle(clip.id, { color })}
@@ -157,7 +158,7 @@ export function ColorField({
   return (
     <label className="flex items-center gap-1.5 cursor-pointer" title={label}>
       <span
-        className="w-6 h-6 rounded-md border border-white/20 block"
+        className="w-7 h-7 rounded-lg border border-white/20 block shadow-sm"
         style={{ background: value }}
       />
       <span className="text-[10px] text-[var(--text-dim)]">{label}</span>
@@ -179,8 +180,8 @@ export function SizeSlider({
   onChange: (v: number) => void;
 }) {
   return (
-    <label className="flex items-center gap-2 flex-1">
-      <span className="text-[10px] text-[var(--text-dim)]">Size</span>
+    <label className="flex items-center gap-2 min-w-0">
+      <span className="text-[10px] text-[var(--text-dim)] shrink-0">Size</span>
       <input
         type="range"
         min={25}
@@ -204,9 +205,9 @@ export function PositionRow({
   onChange: (p: { x: number; y: number }) => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2">
-      <label className="text-[10px] text-[var(--text-dim)] space-y-1 block">
-        X ({Math.round(x * 100)}%)
+    <div className="grid grid-cols-2 gap-3">
+      <label className="text-[10px] text-[var(--text-dim)] space-y-1.5 block">
+        Horizontal · {Math.round(x * 100)}%
         <input
           type="range"
           min={10}
@@ -216,8 +217,8 @@ export function PositionRow({
           className="w-full"
         />
       </label>
-      <label className="text-[10px] text-[var(--text-dim)] space-y-1 block">
-        Y ({Math.round(y * 100)}%)
+      <label className="text-[10px] text-[var(--text-dim)] space-y-1.5 block">
+        Vertical · {Math.round(y * 100)}%
         <input
           type="range"
           min={5}
