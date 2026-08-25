@@ -28,14 +28,16 @@ interface DragState {
 export default function TimelineTrackRow({
   track,
   pxPerUs,
-  selectedClipId,
+  selectedClipIds,
   onSelectClip,
+  onToggleSelectClip,
 }: {
   track: TimelineTrack;
   pxPerUs: number;
   widthUs: number;
-  selectedClipId: string | null;
+  selectedClipIds: string[];
   onSelectClip: (clipId: string | null) => void;
+  onToggleSelectClip: (clipId: string) => void;
 }) {
   const moveClip = useEditorStore((s) => s.moveClip);
   const trimClip = useEditorStore((s) => s.trimClip);
@@ -216,7 +218,7 @@ export default function TimelineTrackRow({
 
         const left = startUs * pxPerUs;
         const width = Math.max(6, durUs * pxPerUs);
-        const selected = selectedClipId === clip.id;
+        const selected = selectedClipIds.includes(clip.id);
         const thumbs = clip.assetId ? filmstrips[clip.assetId] : undefined;
         const assetName = clip.assetId
           ? mediaAssets.find((a) => a.id === clip.assetId)?.name
@@ -252,7 +254,13 @@ export default function TimelineTrackRow({
             }}
             onPointerDown={(e) => {
               e.stopPropagation();
-              onSelectClip(clip.id);
+              if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                onToggleSelectClip(clip.id);
+                return;
+              }
+              if (!selectedClipIds.includes(clip.id)) {
+                onSelectClip(clip.id);
+              }
               // Selecting a visual overlay seeks into the clip so the
               // on-canvas transform gizmo has something to grab.
               if (track.type === "video") {

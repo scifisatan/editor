@@ -48,7 +48,10 @@ export default function Timeline() {
   const zoom = useEditorStore((s) => s.zoom); // px per second
   const setZoom = useEditorStore((s) => s.setZoom);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
+  const toggleClipSelection = useEditorStore((s) => s.toggleClipSelection);
+  const deleteSelectedClips = useEditorStore((s) => s.deleteSelectedClips);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const durationUs = Math.max(projectDurationUs(project), 0);
@@ -105,9 +108,7 @@ export default function Timeline() {
           icon={<IconTrash size={13} />}
           disabled={!selectedClipId}
           title="Delete selected clip (Del)"
-          onClick={() => {
-            if (selectedClipId) useEditorStore.getState().deleteClipById(selectedClipId);
-          }}
+          onClick={() => deleteSelectedClips()}
         >
           Delete
         </Button>
@@ -233,8 +234,9 @@ export default function Timeline() {
                 track={track}
                 pxPerUs={pxPerUs}
                 widthUs={viewDurationUs}
-                selectedClipId={selectedClipId}
+                selectedClipIds={selectedClipIds}
                 onSelectClip={setSelectedClip}
+                onToggleSelectClip={toggleClipSelection}
               />
             ))}
 

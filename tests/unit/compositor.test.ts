@@ -239,3 +239,48 @@ describe("renderProject — layer order", () => {
     expect(calls.some((c) => c.op === "drawImage")).toBe(false);
   });
 });
+
+describe("renderProject — overlay transform centering (PiP drift regression)", () => {
+  const bmp = () => fakeBitmap(1); // 480x854 source
+  const COVER = Math.max(W / 480, H / 854);
+
+  it("keeps the layer centered when scaled — centering must NOT be multiplied by clip scale", async () => {
+    const { ctx, calls } = makeFakeCtx();
+    await renderProject(
+      ctx,
+      makeProject(videoTrack({
+        assetId: "a1",
+        transform: { x: 0, y: 0, scaleX: 0.5, scaleY: 0.5, rotation: 0, opacity: 1 },
+      })),
+      1e6,
+      { resolveFrame: () => bmp() },
+    );
+
+    // First translate positions the CENTER in unscaled canvas space.
+    const translate = calls.find((c) => c.op === "translate")!;
+    expect(translate.args).toEqual([W / 2, H / 2]);
+
+    // Scale combines cover-fit and clip scale, around that center.
+    const scale = calls.find((c) => c.op === "scale")!;
+    expect(scale.args[0]).toBeCloseTo(COVER * 0.5, 5);
+    expect(scale.args[1]).toBeCloseTo(COVER * 0.5, 5);
+  });
+
+  it("applies normalized offsets BEFORE scaling the context", async () => {
+    const { ctx, calls } = makeFakeCtx();
+    await renderProject(
+      ctx,
+      makeProject(videoTrack({
+        assetId: "a1",
+        transform: { x: 0.25, y: -0.1, scaleX: 0.4, scaleY: 0.4, rotation: 15, opacity: 1 },
+      })),
+      1e6,
+      { resolveFrame: () => bmp() },
+    );
+
+    const translate = calls.find((c) => c.op === "translate")!;
+    expect(translate.args).toEqual([W / 2 + 0.25 * W, H / 2 + -0.1 * H]);
+    const rotate = calls.find((c) => c.op === "rotate")!;
+    expect(rotate.args[0]).toBeCloseTo((15 * Math.PI) / 180, 5);
+  });
+});
