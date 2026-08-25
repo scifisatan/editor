@@ -3,7 +3,7 @@
  * (already cloned) and mutates it in place; callers are responsible for
  * cloning and history bookkeeping.
  */
-import type { EditorProject, TimelineClip } from "../model/types";
+import type { EditorProject, TimelineClip, TimelineTrack } from "../model/types";
 import { uid } from "../model/defaults";
 import { findClip } from "./TimelineEngine";
 
@@ -196,17 +196,140 @@ export function mergeCaptionClips(
   return true;
 }
 
-/** Adds a clip to a track of the given type, returning its id. */
+/** Adds a clip to a track of the given type, returning its id.
+ *
+ *  Multi-track aware: targets the LAST track of the type (topmost layer for
+ *  video/graphics, newest lane for audio) and auto-creates one when the
+ *  project has none — callers never need a null check. */
 export function addClipToTrack(
   project: EditorProject,
   type: EditorProject["tracks"][number]["type"],
   clip: Omit<TimelineClip, "id"> & { id?: string },
 ): string {
-  const track = project.tracks.find((t) => t.type === type);
-  if (!track) throw new Error(`No ${type} track`);
+  const matching = project.tracks.filter((t) => t.type === type);
+  const track = matching[matching.length - 1] ?? addTrack(project, type);
+  return addClipToTrackById(project, track.id, clip);
+}
+
+/** Adds a clip to a specific track (multi-lane placement). */
+export function addClipToTrackById(
+  project: EditorProject,
+  trackId: string,
+  clip: Omit<TimelineClip, "id"> & { id?: string },
+): string {
+  const track = project.tracks.find((t) => t.id === trackId);
+  if (!track) throw new Error(`No track ${trackId}`);
   const full: TimelineClip = { id: clip.id ?? uid("clip-"), ...clip };
   track.clips.push(full);
   return full.id;
+}
+
+// ---------------------------------------------------------------------------
+// Track-level operations (multi-layer timeline)
+// ---------------------------------------------------------------------------
+
+const TRACK_LABELS: Record<EditorProject["tracks"][number]["type"], string> = {
+  video: "Video",
+  audio: "Audio",
+  caption: "Captions",
+  text: "Text",
+  hook: "Hook",
+  cta: "CTA",
+};
+
+/** Creates a track of `type`, named with the next free ordinal
+ *  ("Video", "Video 2", …). Returns the new track. */
+export function addTrack(
+  project: EditorProject,
+  type: EditorProject["tracks"][number]["type"],
+): TimelineTrack {
+  const sameType = project.tracks.filter((t) => t.type === type);
+  const name = sameType.length === 0 ? TRACK_LABELS[type] : `${TRACK_LABELS[type]} ${sameType.length + 1}`;
+  const track: TimelineTrack = { id: uid("trk-"), type, name, clips: [] };
+  project.tracks.push(track);
+  return track;
+}
+
+/** Removes a track and all its clips. Refuses to remove the last remaining
+ *  track so the timeline never becomes structurally empty. */
+export function removeTrack(project: EditorProject, trackId: string): boolean {
+  if (project.tracks.length <= 1) return false;
+  const idx = project.tracks.findIndex((t) => t.id === trackId);
+  if (idx === -1) return false;
+  project.tracks.splice(idx, 1);
+  return true;
+}
+
+/** Moves a track up/down among tracks of the SAME type — i.e. changes its
+ *  z-order within its layer group without disturbing cross-group ordering.
+ *  Returns true when the order changed. */
+export function moveTrackWithinGroup(
+  project: EditorProject,
+  trackId: string,
+  direction: -1 | 1,
+): boolean {
+  const indices = project.tracks
+    .map((t, i) => (t.id === trackId ? i : -1))
+    .filter((i) => i >= 0);
+  if (indices.length !== 1) return false;
+  const from = indices[0];
+  const type = project.tracks[from].type;
+
+  // Neighbouring index within the same-type group.
+  let target = -1;
+  if (direction === -1) {
+    for (let i = from - 1; i >= 0; i--) {
+      if (project.tracks[i].type === type) { target = i; break; }
+    }
+  } else {
+    for (let i = from + 1; i < project.tracks.length; i++) {
+      if (project.tracks[i].type === type) { target = i; break; }
+    }
+  }
+  if (target === -1) return false;
+  const [track] = project.tracks.splice(from, 1);
+  project.tracks.splice(target, 0, track);
+  return true;
+}
+
+/** Moves a clip to another track (cross-lane drag), optionally retiming it.
+ *  No-op when the source and target are the same track or types mismatch. */
+export function moveClipToTrack(
+  project: EditorProject,
+  clipId: string,
+  targetTrackId: string,
+  newStartUs?: number,
+): boolean {
+  const found = findClip(project, clipId);
+  if (!found) return false;
+  const target = project.tracks.find((t) => t.id === targetTrackId);
+  if (!target || target.id === found.track.id) return false;
+  if (!canPlaceClipOnTrack(found.clip, found.track.type, target.type)) return false;
+
+  found.track.clips.splice(found.track.clips.indexOf(found.clip), 1);
+  if (newStartUs !== undefined) found.clip.startUs = Math.max(0, Math.round(newStartUs));
+  target.clips.push(found.clip);
+  return true;
+}
+
+/** Layer compatibility: which tracks a clip may be moved onto, based on what
+ *  it is and where it currently lives. Video/image clips stack on any visual
+ *  lane; audio stays on audio lanes; text-family clips (caption/hook/cta/text)
+ *  may move within their lane family but not onto media lanes. */
+export function canPlaceClipOnTrack(
+  clip: TimelineClip,
+  fromType: TimelineTrack["type"],
+  targetType: TimelineTrack["type"],
+): boolean {
+  if (clip.caption) return targetType === "caption";
+  if (clip.overlay) {
+    const textFamily: TimelineTrack["type"][] = ["text", "hook", "cta"];
+    return textFamily.includes(targetType);
+  }
+  // Asset-bearing clips: audio keeps to audio lanes; video/image clips may
+  // stack across visual lanes (that's the whole point of overlay layers).
+  if (fromType === "audio") return targetType === "audio";
+  return targetType === "video";
 }
 
 /**

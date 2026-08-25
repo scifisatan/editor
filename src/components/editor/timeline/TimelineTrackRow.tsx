@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useEditorStore } from "@/lib/stores/editorStore";
+import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { TimelineClip as ClipModel, TimelineTrack } from "@/lib/editor/model/types";
+import { canPlaceClipOnTrack } from "@/lib/editor/timeline/TimelineOperations";
 import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
 import { cx } from "@/components/ui";
-import { IconVolumeMute } from "@/components/icons";
+import { IconVolumeMute, IconLock } from "@/components/icons";
 
 export { TRACK_HEIGHTS };
 
@@ -17,6 +18,8 @@ interface DragState {
   origDurationUs: number;
   previewStartUs: number;
   previewDurationUs: number;
+  /** Set while a cross-lane move hovers a compatible track row. */
+  hoverTrackId: string | null;
 }
 
 /**
@@ -25,14 +28,16 @@ interface DragState {
 export default function TimelineTrackRow({
   track,
   pxPerUs,
-  selectedClipId,
+  selectedClipIds,
   onSelectClip,
+  onToggleSelectClip,
 }: {
   track: TimelineTrack;
   pxPerUs: number;
   widthUs: number;
-  selectedClipId: string | null;
+  selectedClipIds: string[];
   onSelectClip: (clipId: string | null) => void;
+  onToggleSelectClip: (clipId: string) => void;
 }) {
   const moveClip = useEditorStore((s) => s.moveClip);
   const trimClip = useEditorStore((s) => s.trimClip);
@@ -45,6 +50,8 @@ export default function TimelineTrackRow({
 
   const height = TRACK_HEIGHTS[track.type];
   const theme = TRACK_THEME[track.type];
+  const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
+  const isDropTarget = dropTargetTrackId === track.id;
 
   // Snap candidates: playhead + all other clip edges.
   const snapPoints = (() => {
@@ -78,6 +85,7 @@ export default function TimelineTrackRow({
     clip: ClipModel,
     mode: DragState["mode"],
   ): void => {
+    if (track.locked) return; // locked lanes reject move AND trim
     e.stopPropagation();
     e.preventDefault();
     const state: DragState = {
@@ -88,10 +96,18 @@ export default function TimelineTrackRow({
       origDurationUs: clip.durationUs,
       previewStartUs: clip.startUs,
       previewDurationUs: clip.durationUs,
+      hoverTrackId: null,
     };
     dragRef.current = state;
     setDrag(state);
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+
+    /** Resolves the lane under the pointer during a move drag. */
+    const trackAtPoint = (ev: PointerEvent): string | null => {
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const row = el?.closest("[data-track-id]");
+      return row ? (row as HTMLElement).dataset.trackId! : null;
+    };
 
     const onMove = (ev: PointerEvent) => {
       const cur = dragRef.current;
@@ -109,6 +125,20 @@ export default function TimelineTrackRow({
           nextStart = snappedStart;
         } else {
           nextStart = Math.max(0, snappedEnd - nextDur);
+        }
+        // Cross-lane: highlight compatible rows while hovering them.
+        const hoverId = trackAtPoint(ev);
+        const hoverTrack = hoverId
+          ? useEditorStore.getState().project.tracks.find((t) => t.id === hoverId)
+          : undefined;
+        const compatible =
+          hoverTrack && hoverTrack.id !== track.id && !hoverTrack.locked
+            ? canPlaceClipOnTrack(clip, track.type, hoverTrack.type)
+            : false;
+        const nextHover = compatible ? hoverTrack!.id : null;
+        if (nextHover !== cur.hoverTrackId) {
+          useEditorStore.getState().setDropTargetTrack(nextHover);
+          cur.hoverTrackId = nextHover;
         }
       } else if (mode === "trim-start") {
         const minDur = Math.min(cur.origDurationUs - 100_000, cur.origStartUs + cur.origDurationUs);
@@ -132,9 +162,20 @@ export default function TimelineTrackRow({
       const cur = dragRef.current;
       dragRef.current = null;
       setDrag(null);
+      const store = useEditorStore.getState();
+      store.setDropTargetTrack(null);
       if (!cur) return;
-      if (cur.mode === "move" && cur.previewStartUs !== cur.origStartUs) {
-        moveClip(cur.clipId, cur.previewStartUs);
+      if (cur.mode === "move") {
+        if (cur.hoverTrackId) {
+          // Cross-lane drop — retiming rides along in the same command.
+          store.moveClipToTrack(
+            cur.clipId,
+            cur.hoverTrackId,
+            cur.previewStartUs !== cur.origStartUs ? cur.previewStartUs : undefined,
+          );
+        } else if (cur.previewStartUs !== cur.origStartUs) {
+          moveClip(cur.clipId, cur.previewStartUs);
+        }
       } else if (cur.mode === "trim-start") {
         trimClip(cur.clipId, {
           newStartUs: cur.previewStartUs,
@@ -151,9 +192,14 @@ export default function TimelineTrackRow({
 
   return (
     <div
-      className="relative border-b border-line-subtle"
+      className={cx(
+        "relative border-b border-line-subtle transition-shadow duration-150",
+        isDropTarget && "z-10 ring-1 ring-inset ring-accent",
+        track.hidden && "opacity-40",
+      )}
       style={{ height }}
       data-track-type={track.type}
+      data-track-id={track.id}
       onPointerDown={() => onSelectClip(null)}
     >
       {/* Lane bed — a faint stripe so empty tracks still read as targets. */}
@@ -172,7 +218,7 @@ export default function TimelineTrackRow({
 
         const left = startUs * pxPerUs;
         const width = Math.max(6, durUs * pxPerUs);
-        const selected = selectedClipId === clip.id;
+        const selected = selectedClipIds.includes(clip.id);
         const thumbs = clip.assetId ? filmstrips[clip.assetId] : undefined;
         const assetName = clip.assetId
           ? mediaAssets.find((a) => a.id === clip.assetId)?.name
@@ -180,7 +226,8 @@ export default function TimelineTrackRow({
         const label =
           clip.caption?.text ??
           clip.overlay?.text ??
-          (track.type === "audio" ? assetName ?? "" : "");
+          assetName ??
+          "";
 
         // Gain is only meaningful on audio; show it rather than hide it.
         const gain = clip.gain ?? 1;
@@ -207,7 +254,21 @@ export default function TimelineTrackRow({
             }}
             onPointerDown={(e) => {
               e.stopPropagation();
-              onSelectClip(clip.id);
+              if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                onToggleSelectClip(clip.id);
+                return;
+              }
+              if (!selectedClipIds.includes(clip.id)) {
+                onSelectClip(clip.id);
+              }
+              // Selecting a visual overlay seeks into the clip so the
+              // on-canvas transform gizmo has something to grab.
+              if (track.type === "video") {
+                const ph = useEditorStore.getState().playheadUs;
+                if (ph < clip.startUs || ph >= clip.startUs + clip.durationUs) {
+                  playbackController.seekTo(clip.startUs);
+                }
+              }
               beginDrag(e, clip, "move");
             }}
           >
@@ -217,6 +278,15 @@ export default function TimelineTrackRow({
               className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
               style={{ background: theme.color, opacity: selected ? 1 : 0.75 }}
             />
+
+            {track.locked && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute left-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-ink-muted"
+              >
+                <IconLock size={10} />
+              </span>
+            )}
 
             {/* Video filmstrip */}
             {track.type === "video" && thumbs && thumbs.length > 0 ? (

@@ -376,3 +376,56 @@ export function IconAlignFrame({
     </svg>
   );
 }
+
+/* ------------------------------------------------------- track management */
+
+export const IconEye = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.8 12s3.4-6.2 9.2-6.2S21.2 12 21.2 12s-3.4 6.2-9.2 6.2S2.8 12 2.8 12Z" />
+    <circle cx="12" cy="12" r="2.7" />
+  </Svg>
+);
+
+export const IconEyeOff = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.5 4.5l15 15" />
+    <path d="M9.6 5.3A10.6 10.6 0 0 1 12 5c5.8 0 9.2 7 9.2 7a17 17 0 0 1-2.8 3.7M6.4 6.9A16 16 0 0 0 2.8 12s3.4 7 9.2 7a8.9 8.9 0 0 0 3.8-.9" />
+    <path d="M9.9 10.2a2.7 2.7 0 0 0 3.9 3.8" />
+  </Svg>
+);
+
+export const IconLock = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="5" y="10.4" width="14" height="9.6" rx="2" />
+    <path d="M8.2 10.4V7.8a3.8 3.8 0 0 1 7.6 0v2.6" />
+    <path d="M12 14v2.4" />
+  </Svg>
+);
+
+export const IconLockOpen = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="5" y="10.4" width="14" height="9.6" rx="2" />
+    <path d="M8.2 10.4V7.8a3.8 3.8 0 0 1 7.5-.8" />
+    <path d="M12 14v2.4" />
+  </Svg>
+);
+
+export const IconArrowUp = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 19V5M5.8 11.2 12 5l6.2 6.2" />
+  </Svg>
+);
+
+export const IconArrowDown = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 5v14M18.2 12.8 12 19l-6.2-6.2" />
+  </Svg>
+);
+
+export const IconImage = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.4" y="4.4" width="17.2" height="15.2" rx="2.2" />
+    <circle cx="9" cy="9.6" r="1.7" />
+    <path d="m4.6 17.6 4.8-4.6 3.2 3 3-2.8 4 3.8" />
+  </Svg>
+);

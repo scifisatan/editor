@@ -57,6 +57,8 @@ vi.mock("@/lib/editor/persistence/ProjectRepository", () => ({
 
 import { useEditorStore } from "@/lib/stores/editorStore";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import type { ClipTransform } from "@/lib/editor/model/types";
+import { DEFAULT_TRANSFORM } from "@/lib/editor/model/types";
 
 function currentProject() {
   return useEditorStore.getState().project;
@@ -342,5 +344,69 @@ describe("clip gain (audio level)", () => {
     withAudioClip(1);
     expect(() => useEditorStore.getState().setClipGain("nope", 0.5)).not.toThrow();
     expect(audioClip().gain).toBe(1);
+  });
+});
+
+describe("clip transform (overlay resize/reposition)", () => {
+  function withVideoClip(transform?: Partial<ClipTransform>) {
+    const base = currentProject();
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: base.tracks.map((t) =>
+        t.type === "video"
+          ? {
+              ...t,
+              clips: [
+                {
+                  id: "v1",
+                  startUs: 0,
+                  durationUs: 5_000_000,
+                  sourceStartUs: 0,
+                  sourceDurationUs: 5_000_000,
+                  assetId: "asset-1",
+                  ...(transform ? { transform: { ...DEFAULT_TRANSFORM, ...transform } } : {}),
+                },
+              ],
+            }
+          : t,
+      ),
+    });
+  }
+
+  function videoTransform() {
+    return currentProject().tracks.find((t) => t.type === "video")!.clips[0].transform!;
+  }
+
+  it("patches the transform, filling defaults for a clip without one", () => {
+    withVideoClip();
+    useEditorStore.getState().updateClipTransform("v1", { x: 0.25, scaleX: 0.5 });
+    const t = videoTransform();
+    expect(t.x).toBeCloseTo(0.25);
+    expect(t.scaleX).toBeCloseTo(0.5);
+    // Untouched fields come from DEFAULT_TRANSFORM, not the patch.
+    expect(t.scaleY).toBe(1);
+    expect(t.y).toBe(0);
+    expect(t.opacity).toBe(1);
+  });
+
+  it("preserves untouched fields across successive patches", () => {
+    withVideoClip();
+    useEditorStore.getState().updateClipTransform("v1", { y: 0.1 });
+    useEditorStore.getState().updateClipTransform("v1", { scaleX: 0.3, scaleY: 0.3 });
+    const t = videoTransform();
+    expect(t.y).toBeCloseTo(0.1);
+    expect(t.scaleX).toBeCloseTo(0.3);
+  });
+
+  it("coalesces a drag into ONE undo step", () => {
+    withVideoClip();
+    const pastBefore = useEditorStore.getState().past.length;
+    useEditorStore.getState().updateClipTransform("v1", { x: 0.1 });
+    useEditorStore.getState().updateClipTransform("v1", { x: 0.2 });
+    useEditorStore.getState().updateClipTransform("v1", { x: 0.3 });
+    expect(useEditorStore.getState().past.length).toBe(pastBefore + 1);
+    useEditorStore.getState().undo();
+    // Undo lands on the pre-drag snapshot, where the clip had no transform.
+    expect(currentProject().tracks.find((t) => t.type === "video")!.clips[0].transform).toBeUndefined();
   });
 });

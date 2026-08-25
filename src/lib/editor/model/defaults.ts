@@ -26,6 +26,10 @@ export function uid(prefix = ""): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** Default timeline duration for a still image clip (5s). Still images have
+ *  no intrinsic length; the user extends them by trimming. */
+export const DEFAULT_IMAGE_DURATION_US = 5_000_000;
+
 /** Seconds <-> microseconds helpers (boundary conversions only). */
 export const US = 1_000_000;
 

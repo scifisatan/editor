@@ -1,4 +1,4 @@
-/**
+  /**
  * MediaEngine — main-thread media service.
  *
  * Owns per-asset demux sessions (mediabunny Inputs over WebCodecs), provides:
@@ -18,7 +18,7 @@ import {
 } from "mediabunny";
 import type { InputAudioTrack, InputVideoTrack } from "mediabunny";
 import type { MediaAsset, MediaAssetMetadata } from "../editor/model/types";
-import { secondsToUs, usToSeconds, uid } from "../editor/model/defaults";
+import { secondsToUs, usToSeconds, uid, DEFAULT_IMAGE_DURATION_US } from "../editor/model/defaults";
 import { MediaError } from "./errors";
 import { LruCache } from "./FrameCache";
 import { SequentialFrameReader } from "./SequentialFrameReader";
@@ -41,13 +41,20 @@ class MediaEngineImpl {
   private sessions = new Map<string, AssetSession>();
   private frameCache = new LruCache<ImageBitmap>(FRAME_CACHE_CAPACITY, (bmp) => bmp.close());
   private readers = new Map<string, SequentialFrameReader>();
+  /** Decoded still images (one bitmap per image asset; time-independent). */
+  private images = new Map<string, ImageBitmap>();
 
   // -------------------------------------------------------------------------
   // Session management
   // -------------------------------------------------------------------------
 
   async createSession(assetId: string, file: File): Promise<void> {
-    if (this.sessions.has(assetId)) return;
+    if (this.sessions.has(assetId) || this.images.has(assetId)) return;
+    if (isImageFile(file)) {
+      // Still images skip the demuxer entirely: decode once, keep forever.
+      this.images.set(assetId, await createImageBitmap(file));
+      return;
+    }
     const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
     if (!(await input.canRead())) {
       throw new MediaError("UNSUPPORTED_CONTAINER");
@@ -79,6 +86,12 @@ class MediaEngineImpl {
   }
 
   destroySession(assetId: string): void {
+    const image = this.images.get(assetId);
+    if (image) {
+      image.close();
+      this.images.delete(assetId);
+      return;
+    }
     const session = this.sessions.get(assetId);
     if (!session) return;
     this.readers.get(assetId)?.close();
@@ -94,7 +107,11 @@ class MediaEngineImpl {
   }
 
   hasSession(assetId: string): boolean {
-    return this.sessions.has(assetId);
+    return this.sessions.has(assetId) || this.images.has(assetId);
+  }
+
+  isImageAsset(assetId: string): boolean {
+    return this.images.has(assetId);
   }
 
   // -------------------------------------------------------------------------
@@ -102,6 +119,21 @@ class MediaEngineImpl {
   // -------------------------------------------------------------------------
 
   async probe(file: File): Promise<{ metadata: MediaAssetMetadata }> {
+    if (isImageFile(file)) {
+      const bitmap = await createImageBitmap(file);
+      try {
+        return {
+          metadata: {
+            durationUs: DEFAULT_IMAGE_DURATION_US,
+            width: bitmap.width,
+            height: bitmap.height,
+            hasAudio: false,
+          },
+        };
+      } finally {
+        bitmap.close();
+      }
+    }
     const tmpId = uid("probe-");
     await this.createSession(tmpId, file);
     try {
@@ -138,13 +170,14 @@ class MediaEngineImpl {
   async importFile(file: File): Promise<MediaAsset> {
     const isVideo = file.type.startsWith("video") || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
     const isAudio = file.type.startsWith("audio") || /\.(mp3|wav|m4a|aac|ogg)$/i.test(file.name);
-    if (!isVideo && !isAudio) throw new MediaError("UNSUPPORTED_CONTAINER");
+    const isImage = isImageFile(file);
+    if (!isVideo && !isAudio && !isImage) throw new MediaError("UNSUPPORTED_CONTAINER");
 
     const { metadata } = await this.probe(file);
     const asset: MediaAsset = {
       id: uid("asset-"),
       name: file.name,
-      type: isVideo ? "video" : "audio",
+      type: isVideo ? "video" : isAudio ? "audio" : "image",
       mimeType: file.type || "application/octet-stream",
       sizeBytes: file.size,
       metadata,
@@ -156,6 +189,19 @@ class MediaEngineImpl {
   // -------------------------------------------------------------------------
   // Thumbnails
   // -------------------------------------------------------------------------
+
+  /** Single data-URL thumbnail for a still-image asset. */
+  generateImageThumbnail(assetId: string, maxWidth = 256): string | null {
+    const bitmap = this.images.get(assetId);
+    if (!bitmap) return null;
+    const scale = Math.min(1, maxWidth / bitmap.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.8);
+  }
 
   async generateFilmstrip(assetId: string, count = 8, maxWidth = 128): Promise<string[]> {
     const s = this.getSession(assetId);
@@ -185,6 +231,7 @@ class MediaEngineImpl {
     bins = 800,
     onProgress?: (p: number) => void,
   ): Promise<Float32Array> {
+    if (this.images.has(assetId)) return new Float32Array(bins); // stills are silent
     const s = this.getSession(assetId);
     const peaks = new Float32Array(bins);
     if (!s.audioBufferSink) return peaks;
@@ -222,6 +269,11 @@ class MediaEngineImpl {
   // -------------------------------------------------------------------------
 
   async requestFrame(assetId: string, sourceTimeUs: number): Promise<ImageBitmap | null> {
+    // Still images are time-independent: always hand back the SAME cached
+    // bitmap. Preview hosts never close resolved frames (the cache owns its
+    // bitmaps), so sharing is safe — and cloning per frame would leak.
+    const image = this.images.get(assetId);
+    if (image) return image;
     const s = this.getSession(assetId);
     if (!s.videoSink) return null;
 
@@ -308,3 +360,9 @@ function videoSampleToDataUrl(
 
 /** Singleton accessor */
 export const MediaEngine = new MediaEngineImpl();
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
+
+export function isImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
+}

@@ -73,5 +73,32 @@ export const TRACK_HEIGHTS: Record<TrackType, number> = {
   audio: 42,
 };
 
+/**
+ * Multi-layer display order: media lanes (video/image stacks) on top,
+ * graphics (captions + text overlays) in the middle, audio pinned to the
+ * bottom. Within a group, project.tracks array order is preserved — that
+ * same order IS the z-order, so what you see is what composites.
+ */
+export const GROUP_RANK: Record<TrackType, number> = {
+  video: 0,
+  caption: 1,
+  hook: 1,
+  cta: 1,
+  text: 1,
+  audio: 2,
+};
+
+export function groupOf(type: TrackType): "media" | "graphics" | "audio" {
+  return type === "video" ? "media" : type === "audio" ? "audio" : "graphics";
+}
+
+/** Ordinal shown for duplicate-type tracks ("Video", "Video 2", …). */
+export function trackOrdinal(all: { id: string; type: TrackType }[], id: string): number {
+  const track = all.find((t) => t.id === id);
+  if (!track) return 1;
+  const sameType = all.filter((t) => t.type === track.type);
+  return sameType.findIndex((t) => t.id === id) + 1;
+}
+
 export const RULER_HEIGHT = 30;
-export const GUTTER_WIDTH = 128;
+export const GUTTER_WIDTH = 168;
