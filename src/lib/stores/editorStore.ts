@@ -100,12 +100,6 @@ export interface EditorStore extends EditorUIState {
   selectClips(clipIds: string[]): void;
   /** Delete every clip in the current selection as one undoable command. */
   deleteSelectedClips(): void;
-  /** Add/remove a clip from the selection (shift/cmd-click). */
-  toggleClipSelection(clipId: string): void;
-  /** Replace the selection with a set of clips. */
-  selectClips(clipIds: string[]): void;
-  /** Delete every clip in the current selection as one undoable command. */
-  deleteSelectedClips(): void;
   setZoom(zoom: number): void;
   showToast(message: string): void;
 
@@ -225,7 +219,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   browserSupported: true,
 
   selectedClipId: null,
-      selectedClipIds: [],
+  selectedClipIds: [],
   playheadUs: 0,
   zoom: 60,
   isPlaying: false,
@@ -887,7 +881,7 @@ async function hydrateFromSaved(
     waveforms,
     playheadUs: 0,
     selectedClipId: null,
-      selectedClipIds: [],
+    selectedClipIds: [],
   });
 
   // Decode audio for preview playback.
