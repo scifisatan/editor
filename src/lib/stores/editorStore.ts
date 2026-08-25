@@ -53,6 +53,9 @@ import { detectCapabilities } from "../media/capability";
 
 export type ActivePanel = "media" | "captions" | "hooks" | "cta" | "settings";
 
+/** How vertical space is split between preview and timeline. */
+export type LayoutMode = "flexible" | "preview" | "timeline";
+
 export interface EditorUIState {
   /** Primary selection — drives the inspector panels. */
   selectedClipId: string | null;
@@ -64,6 +67,8 @@ export interface EditorUIState {
   activePanel: ActivePanel;
   isExporting: boolean;
   toastMessage: string | null;
+  /** Preview/timeline space split. */
+  layoutMode: LayoutMode;
   /** Transient cross-lane drag feedback — never persisted. */
   dropTargetTrackId: string | null;
 }
@@ -101,6 +106,7 @@ export interface EditorStore extends EditorUIState {
   /** Delete every clip in the current selection as one undoable command. */
   deleteSelectedClips(): void;
   setZoom(zoom: number): void;
+  setLayoutMode(mode: LayoutMode): void;
   showToast(message: string): void;
 
   // --- playback (driven by PlaybackController) ---
@@ -222,6 +228,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   selectedClipIds: [],
   playheadUs: 0,
   zoom: 60,
+  layoutMode: "flexible",
   isPlaying: false,
   activePanel: "media",
   isExporting: false,
@@ -326,6 +333,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedClipId: clipIds.length > 0 ? clipIds[clipIds.length - 1] : null,
     }),
   setZoom: (zoom) => set({ zoom: Math.min(300, Math.max(12, zoom)) }),
+  setLayoutMode: (mode) => set({ layoutMode: mode }),
   showToast(message) {
     set({ toastMessage: message });
     setTimeout(() => {

@@ -33,6 +33,9 @@ import {
 
 const MIN_VIEWPORT_SECONDS = 30;
 
+/** The timeline never grows past this — extra layers scroll instead of shrinking the preview. */
+const MAX_LANES_HEIGHT = 260;
+
 const SHORTCUTS = [
   ["Space", "Play / pause"],
   ["S", "Split at playhead"],
@@ -90,7 +93,10 @@ export default function Timeline() {
   return (
     <section
       className="z-10 flex shrink-0 flex-col border-t border-line-subtle bg-surface-1"
-      style={{ height: RULER_HEIGHT + lanesHeight + 42 }}
+      style={{
+        height:
+          RULER_HEIGHT + 42 + Math.min(lanesHeight, MAX_LANES_HEIGHT),
+      }}
     >
       {/* Toolbar */}
       <div className="flex h-[42px] shrink-0 items-center gap-1.5 border-b border-line-subtle px-2.5">
@@ -187,8 +193,8 @@ export default function Timeline() {
         />
       </div>
 
-      {/* Gutter + lanes */}
-      <div className="flex min-h-0 flex-1">
+      {/* Gutter + lanes — scrolls vertically as one unit when tracks exceed the cap. */}
+      <div className="flex min-h-0 flex-1 overflow-y-auto">
         {/* Track gutter — stays put while the lanes scroll. */}
         <div
           className="shrink-0 border-r border-line-subtle bg-surface-1"
