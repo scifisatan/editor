@@ -31,6 +31,7 @@ export function collectAudioEvents(
   const events: AudioClipEvent[] = [];
   for (const track of project.tracks) {
     if (track.type !== "video" && track.type !== "audio") continue;
+    if (track.muted) continue; // track-level mute removes the lane from the mix
     for (const clip of track.clips) {
       if (!clip.assetId) continue;
       if (!hasAudio(clip.assetId)) continue;

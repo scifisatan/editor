@@ -6,11 +6,31 @@ import TimelineRuler from "./TimelineRuler";
 import TimelineTrackRow from "./TimelineTrackRow";
 import TimelinePlayhead from "./TimelinePlayhead";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
-import { GUTTER_WIDTH, RULER_HEIGHT, TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
+import {
+  GUTTER_WIDTH,
+  GROUP_RANK,
+  RULER_HEIGHT,
+  TRACK_HEIGHTS,
+  TRACK_THEME,
+  groupOf,
+} from "./trackTheme";
 import { Button, IconButton, Tooltip, cx } from "@/components/ui";
-import { IconKeyboard, IconMinus, IconPlus, IconScissors, IconTrash } from "@/components/icons";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconEye,
+  IconEyeOff,
+  IconKeyboard,
+  IconLock,
+  IconLockOpen,
+  IconMinus,
+  IconPlus,
+  IconScissors,
+  IconTrash,
+  IconVolume,
+  IconVolumeMute,
+} from "@/components/icons";
 
-const DISPLAY_ORDER = ["video", "caption", "hook", "cta", "audio"] as const;
 const MIN_VIEWPORT_SECONDS = 30;
 
 const SHORTCUTS = [
@@ -39,12 +59,13 @@ export default function Timeline() {
   const pxPerUs = zoom / 1e6;
   const contentWidth = Math.max(1, viewDurationUs * pxPerUs);
 
+  // Multi-layer display order: media lanes → graphics → audio. Stable sort
+  // keeps the project's array order inside each group (that order IS the
+  // z-order the compositor uses).
   const orderedTracks = useMemo(
     () =>
       [...project.tracks].sort(
-        (a, b) =>
-          DISPLAY_ORDER.indexOf(a.type as (typeof DISPLAY_ORDER)[number]) -
-          DISPLAY_ORDER.indexOf(b.type as (typeof DISPLAY_ORDER)[number]),
+        (a, b) => GROUP_RANK[a.type] - GROUP_RANK[b.type],
       ),
     [project.tracks],
   );
@@ -90,6 +111,26 @@ export default function Timeline() {
         >
           Delete
         </Button>
+
+        {/* Layer controls: multi-track is a first-class timeline feature. */}
+        <div className="ml-2 flex items-center gap-1">
+          <Button
+            size="sm"
+            icon={<IconPlus size={12} />}
+            title="Add a video / overlay layer (stacks on top for PiP)"
+            onClick={() => useEditorStore.getState().addTimelineTrack("video")}
+          >
+            Layer
+          </Button>
+          <Button
+            size="sm"
+            icon={<IconPlus size={12} />}
+            title="Add an audio lane"
+            onClick={() => useEditorStore.getState().addTimelineTrack("audio")}
+          >
+            Audio
+          </Button>
+        </div>
 
         <Tooltip
           side="top"
@@ -156,28 +197,22 @@ export default function Timeline() {
             className="border-b border-line-subtle"
             style={{ height: RULER_HEIGHT }}
           />
-          {orderedTracks.map((track) => {
-            const theme = TRACK_THEME[track.type];
-            return (
-              <div
-                key={track.id}
-                className="flex items-center gap-2 border-b border-line-subtle px-2.5"
-                style={{ height: TRACK_HEIGHTS[track.type] }}
-              >
-                <span style={{ color: theme.color }} className="shrink-0">
-                  {theme.icon}
-                </span>
-                <span className="truncate text-[11px] font-medium text-ink-muted">
-                  {theme.label}
-                </span>
-                {track.clips.length > 0 && (
-                  <span className="ml-auto font-mono text-[10px] tabular-nums text-ink-faint">
-                    {track.clips.length}
-                  </span>
-                )}
-              </div>
-            );
-          })}
+          {orderedTracks.map((track) => (
+            <TrackGutterRow
+              key={track.id}
+              track={track}
+              allTracks={orderedTracks}
+              canRaise={(() => {
+                const same = orderedTracks.filter((t) => t.type === track.type);
+                return same.findIndex((t) => t.id === track.id) > 0 && same.length > 1;
+              })()}
+              canLower={(() => {
+                const same = orderedTracks.filter((t) => t.type === track.type);
+                const idx = same.findIndex((t) => t.id === track.id);
+                return idx >= 0 && idx < same.length - 1 && same.length > 1;
+              })()}
+            />
+          ))}
         </div>
 
         {/* Scrollable lanes */}
@@ -208,5 +243,139 @@ export default function Timeline() {
         </div>
       </div>
     </section>
+  );
+}
+
+/** Gutter cell: identity + mute/visibility/lock + z-order + remove. */
+function TrackGutterRow({
+  track,
+  allTracks,
+  canRaise,
+  canLower,
+}: {
+  track: ReturnType<typeof useEditorStore.getState>["project"]["tracks"][number];
+  allTracks: { id: string }[];
+  canRaise: boolean;
+  canLower: boolean;
+}) {
+  const theme = TRACK_THEME[track.type];
+  const store = useEditorStore;
+  const group = groupOf(track.type);
+  const isVisual = group !== "audio";
+
+  // Hidden lanes render dimmed in the gutter so their state is legible even
+  // when the hover-revealed controls are not showing.
+  const dimmed = !!track.hidden;
+
+  return (
+    <div
+      className={cx(
+        "group/gutter flex items-center gap-1 border-b border-line-subtle pl-2 pr-1.5 transition-opacity",
+        dimmed && "opacity-50",
+      )}
+      style={{ height: TRACK_HEIGHTS[track.type], width: GUTTER_WIDTH }}
+      data-gutter-track-id={track.id}
+    >
+      <span style={{ color: theme.color }} className="shrink-0">
+        {theme.icon}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-muted" title={track.name}>
+        {track.name}
+      </span>
+
+      {/* Per-layer controls — appear on hover, stay visible when active. */}
+      <span className="flex shrink-0 items-center gap-px opacity-0 transition-opacity group-hover/gutter:opacity-100 [&>button[data-active='true']]:opacity-100">
+        {group !== "graphics" && (
+          <GutterButton
+            label={track.muted ? "Unmute track" : "Mute track"}
+            active={!!track.muted}
+            onClick={() => store.getState().toggleTrackMuted(track.id)}
+          >
+            {track.muted ? <IconVolumeMute size={11} /> : <IconVolume size={11} />}
+          </GutterButton>
+        )}
+        {isVisual && (
+          <GutterButton
+            label={track.hidden ? "Show track" : "Hide track"}
+            active={!!track.hidden}
+            onClick={() => store.getState().toggleTrackHidden(track.id)}
+          >
+            {track.hidden ? <IconEyeOff size={11} /> : <IconEye size={11} />}
+          </GutterButton>
+        )}
+        <GutterButton
+          label={track.locked ? "Unlock track" : "Lock track"}
+          active={!!track.locked}
+          onClick={() => store.getState().toggleTrackLocked(track.id)}
+        >
+          {track.locked ? <IconLock size={11} /> : <IconLockOpen size={11} />}
+        </GutterButton>
+        <GutterButton
+          label="Raise layer"
+          disabled={!canRaise}
+          onClick={() => store.getState().moveTrackLayer(track.id, -1)}
+        >
+          <IconArrowUp size={11} />
+        </GutterButton>
+        <GutterButton
+          label="Lower layer"
+          disabled={!canLower}
+          onClick={() => store.getState().moveTrackLayer(track.id, 1)}
+        >
+          <IconArrowDown size={11} />
+        </GutterButton>
+        <GutterButton
+          label="Remove track"
+          danger
+          disabled={allTracks.length <= 1}
+          onClick={() => store.getState().removeTimelineTrack(track.id)}
+        >
+          <IconTrash size={11} />
+        </GutterButton>
+      </span>
+
+      {track.clips.length > 0 && (
+        <span className="ml-1 shrink-0 font-mono text-[10px] tabular-nums text-ink-faint group-hover/gutter:hidden">
+          {track.clips.length}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function GutterButton({
+  label,
+  active,
+  danger,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  active?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      data-active={active ? "true" : undefined}
+      disabled={disabled}
+      onClick={onClick}
+      className={cx(
+        "flex h-[18px] w-[18px] items-center justify-center rounded-[4px] transition-colors",
+        "text-ink-faint hover:bg-surface-3",
+        danger ? "hover:text-danger" : "hover:text-ink",
+        active && "text-accent",
+        disabled && "pointer-events-none opacity-25",
+      )}
+    >
+      {children}
+    </button>
   );
 }

@@ -78,11 +78,14 @@ self.onmessage = async (ev: MessageEvent) => {
 // ---------------------------------------------------------------------------
 
 class WorkerAssetSession {
-  input: Input;
+  input: Input | null;
   videoSink: VideoSampleSink | null = null;
+  /** Still-image assets: one decoded bitmap, cloned per frame (the compositor
+   *  closes every resolved frame in export). */
+  imageBitmap: ImageBitmap | null = null;
   private reader: SequentialFrameReader | null = null;
 
-  constructor(input: Input) {
+  constructor(input: Input | null) {
     this.input = input;
   }
 
@@ -92,6 +95,7 @@ class WorkerAssetSession {
   }
 
   async readFrame(sourceTimeUs: number): Promise<ImageBitmap | null> {
+    if (this.imageBitmap) return createImageBitmap(this.imageBitmap);
     if (!this.videoSink) return null;
     if (!this.reader) {
       this.reader = new SequentialFrameReader(this.videoSink);
@@ -140,11 +144,18 @@ async function runExport(
   const usedAssetIds = [...new Set(videoClips.map((c) => c.assetId).filter(Boolean))] as string[];
   if (usedAssetIds.length === 0) throw new Error("No video clips to export.");
 
-  // Open video decode sessions.
+  // Open decode sessions. Video/image assets both end up here; still images
+  // bypass the demuxer with a single cached bitmap.
   const sessions = new Map<string, WorkerAssetSession>();
   for (const assetId of usedAssetIds) {
     const file = files[assetId];
     if (!file) continue;
+    if (file.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(file.name)) {
+      const session = new WorkerAssetSession(null);
+      session.imageBitmap = await createImageBitmap(file);
+      sessions.set(assetId, session);
+      continue;
+    }
     const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
     const session = new WorkerAssetSession(input);
     const vTrack = await input.getPrimaryVideoTrack().catch(() => null);
@@ -330,7 +341,10 @@ async function safeCancel(output: Output): Promise<void> {
 }
 
 function cleanup(sessions: Map<string, WorkerAssetSession>): void {
-  for (const s of sessions.values()) s.closeIterator();
+  for (const s of sessions.values()) {
+    s.closeIterator();
+    s.imageBitmap?.close();
+  }
   sessions.clear();
 }
 

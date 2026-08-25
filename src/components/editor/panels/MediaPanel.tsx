@@ -18,6 +18,7 @@ import {
 } from "@/components/ui";
 import {
   IconFilm,
+  IconImage,
   IconMusic,
   IconPlus,
   IconTrash,
@@ -42,6 +43,7 @@ export default function MediaPanel() {
 
   const videos = project.mediaAssets.filter((a) => a.type === "video");
   const audios = project.mediaAssets.filter((a) => a.type === "audio");
+  const images = project.mediaAssets.filter((a) => a.type === "image");
 
   const receive = async (files: FileList | null) => {
     setDragging(false);
@@ -92,13 +94,13 @@ export default function MediaPanel() {
           {dragging ? "Drop to import" : "Import media"}
         </span>
         <span className="mt-1 block text-2xs text-ink-faint">
-          Video or audio · MP4 · WebM · MOV
+          Video · Audio · Images · MP4 · WebM · MOV · PNG · JPG
         </span>
       </button>
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/*,audio/*,.mp4,.webm,.mov"
+        accept="video/*,audio/*,image/*,.mp4,.webm,.mov,.jpg,.jpeg,.png,.webp,.gif,.avif"
         multiple
         hidden
         onChange={async (e) => {
@@ -181,6 +183,78 @@ export default function MediaPanel() {
                       <IconButton
                         label="Remove from project"
                         icon={<IconTrash size={14} />}
+                        size="sm"
+                        onClick={() => removeAsset(asset.id)}
+                        className="hover:text-danger"
+                        tooltipSide="top"
+                      />
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Images */}
+      <section>
+        <SectionLabel
+          trailing={
+            images.length > 0 ? (
+              <span className="font-mono text-2xs text-ink-faint tabular-nums">
+                {images.length}
+              </span>
+            ) : undefined
+          }
+        >
+          Images
+        </SectionLabel>
+
+        {images.length === 0 ? (
+          <EmptyState icon={<IconImage size={22} />} title="No images yet" hint="Stills land as overlay layers — perfect for picture-in-picture." />
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            {images.map((asset) => {
+              const thumb = filmstrips[asset.id]?.[0];
+              return (
+                <article
+                  key={asset.id}
+                  className="group overflow-hidden rounded-lg border border-line bg-surface-2 transition-colors hover:border-line-strong"
+                >
+                  <div className="relative flex aspect-video items-center justify-center bg-sunken">
+                    {thumb ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={thumb}
+                        alt=""
+                        className="h-full w-full object-contain opacity-90 transition-opacity duration-200 group-hover:opacity-100"
+                        draggable={false}
+                      />
+                    ) : (
+                      <div className="h-full w-full shimmer" />
+                    )}
+                  </div>
+                  <div className="space-y-1.5 p-1.5">
+                    <p className="truncate text-2xs font-medium text-ink" title={asset.name}>
+                      {asset.name}
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        block
+                        icon={<IconPlus size={12} />}
+                        onClick={() => {
+                          addAssetToTimeline(asset.id);
+                          playbackController.pause();
+                        }}
+                      >
+                        Add
+                      </Button>
+                      <IconButton
+                        label="Remove from project"
+                        icon={<IconTrash size={13} />}
                         size="sm"
                         onClick={() => removeAsset(asset.id)}
                         className="hover:text-danger"

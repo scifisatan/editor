@@ -5,6 +5,7 @@ import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { EditorProject } from "@/lib/editor/model/types";
 import { MediaEngine } from "@/lib/media/MediaEngine";
 import { renderProject } from "@/lib/render/Compositor";
+import TransformGizmo from "./TransformGizmo";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
@@ -160,6 +161,9 @@ export default function VideoPreview() {
           <span className="pointer-events-none absolute left-2 top-2 rounded-[5px] bg-black/55 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white/80 opacity-0 backdrop-blur-xs transition-opacity duration-200 group-hover/stage:opacity-100">
             {project.canvas.width}×{project.canvas.height}
           </span>
+
+          {/* On-canvas transform handles for selected video/image overlays. */}
+          <TransformGizmo stage={stage} />
         </div>
       </div>
 

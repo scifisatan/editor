@@ -144,6 +144,13 @@ export interface TimelineTrack {
   type: TrackType;
   name: string;
   clips: TimelineClip[];
+
+  /** Audio participation — muted tracks are excluded from the mix. */
+  muted?: boolean;
+  /** Visual participation — hidden tracks are skipped by the compositor. */
+  hidden?: boolean;
+  /** Locked tracks reject clip drag/trim interactions in the UI. */
+  locked?: boolean;
 }
 
 export interface MediaAssetMetadata {
@@ -160,7 +167,7 @@ export interface MediaAssetMetadata {
 export interface MediaAsset {
   id: string;
   name: string;
-  type: "video" | "audio";
+  type: "video" | "audio" | "image";
   mimeType: string;
   sizeBytes: number;
   metadata: MediaAssetMetadata;

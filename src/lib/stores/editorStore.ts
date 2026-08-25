@@ -15,12 +15,15 @@ import { create } from "zustand";
 import type {
   AspectRatioId,
   CaptionStyle,
+  ClipTransform,
   EditorProject,
   MediaAsset,
   TextOverlayData,
   TextStyle,
+  TimelineClip,
 } from "../editor/model/types";
-import { createEmptyProject, makeCanvas, uid } from "../editor/model/defaults";
+import { DEFAULT_TRANSFORM } from "../editor/model/types";
+import { createEmptyProject, makeCanvas, uid, DEFAULT_IMAGE_DURATION_US } from "../editor/model/defaults";
 import type { EditorCommand } from "../editor/commands";
 import { PlaybackController } from "../editor/playback/PlaybackController";
 import { CommandHistory } from "../editor/services/commandHistory";
@@ -28,12 +31,17 @@ import { mediaLibrary } from "../editor/services/mediaLibrary";
 import { previewAudio } from "../editor/services/previewAudio";
 import {
   addClipToTrack,
+  addClipToTrackById,
+  addTrack as opAddTrack,
   canMergeCaptions,
   canSplitAt,
   deleteClip as opDeleteClip,
   mergeCaptionClips as opMergeCaptions,
   moveClip as opMoveClip,
+  moveClipToTrack as opMoveClipToTrack,
+  moveTrackWithinGroup as opMoveTrackWithinGroup,
   reconcileCaptionWords,
+  removeTrack as opRemoveTrack,
   splitClipAt,
   trimClip as opTrimClip,
 } from "../editor/timeline/TimelineOperations";
@@ -46,13 +54,18 @@ import { detectCapabilities } from "../media/capability";
 export type ActivePanel = "media" | "captions" | "hooks" | "cta" | "settings";
 
 export interface EditorUIState {
+  /** Primary selection — drives the inspector panels. */
   selectedClipId: string | null;
+  /** Full selection (multi-select). Always contains selectedClipId when non-empty. */
+  selectedClipIds: string[];
   playheadUs: number;
   zoom: number; // pixels per second on the timeline
   isPlaying: boolean;
   activePanel: ActivePanel;
   isExporting: boolean;
   toastMessage: string | null;
+  /** Transient cross-lane drag feedback — never persisted. */
+  dropTargetTrackId: string | null;
 }
 
 export interface EditorStore extends EditorUIState {
@@ -81,6 +94,12 @@ export interface EditorStore extends EditorUIState {
   // --- ui state ---
   setActivePanel(panel: ActivePanel): void;
   setSelectedClip(clipId: string | null): void;
+  /** Add/remove a clip from the selection (shift/cmd-click). */
+  toggleClipSelection(clipId: string): void;
+  /** Replace the selection with a set of clips. */
+  selectClips(clipIds: string[]): void;
+  /** Delete every clip in the current selection as one undoable command. */
+  deleteSelectedClips(): void;
   setZoom(zoom: number): void;
   showToast(message: string): void;
 
@@ -106,6 +125,19 @@ export interface EditorStore extends EditorUIState {
   updateOverlayStyle(clipId: string, patch: Partial<TextStyle>): void;
   /** Linear playback gain for an audio clip (1 = unity, 0 = silent). */
   setClipGain(clipId: string, gain: number): void;
+  /** Spatial transform (position/scale/rotation) for visual asset clips. */
+  updateClipTransform(clipId: string, patch: Partial<ClipTransform>): void;
+
+  // --- track management (multi-layer timeline) ---
+  addTimelineTrack(type: EditorProject["tracks"][number]["type"]): void;
+  removeTimelineTrack(trackId: string): void;
+  moveTrackLayer(trackId: string, direction: -1 | 1): void;
+  toggleTrackMuted(trackId: string): void;
+  toggleTrackHidden(trackId: string): void;
+  toggleTrackLocked(trackId: string): void;
+  /** Cross-lane clip move (drag a clip onto another track row). */
+  moveClipToTrack(clipId: string, targetTrackId: string, newStartUs?: number): void;
+  setDropTargetTrack(trackId: string | null): void;
 
   // --- captions ---
   generateCaptions(language?: string): Promise<void>;
@@ -187,6 +219,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   browserSupported: true,
 
   selectedClipId: null,
+  selectedClipIds: [],
   playheadUs: 0,
   zoom: 60,
   isPlaying: false,
@@ -198,6 +231,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   captionMockNotice: false,
   filmstrips: {},
   waveforms: {},
+  dropTargetTrackId: null,
 
   async initialize() {
     try {
@@ -230,6 +264,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       future: [],
       playheadUs: 0,
       selectedClipId: null,
+      selectedClipIds: [],
     });
     previewAudio.stop();
     scheduleAutosave();
@@ -245,6 +280,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       future: [],
       playheadUs: 0,
       selectedClipId: null,
+      selectedClipIds: [],
     });
   },
 
@@ -272,7 +308,23 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   canRedo: () => history.redoDepth > 0,
 
   setActivePanel: (panel) => set({ activePanel: panel }),
-  setSelectedClip: (clipId) => set({ selectedClipId: clipId }),
+  setSelectedClip: (clipId) =>
+    set({ selectedClipId: clipId, selectedClipIds: clipId ? [clipId] : [] }),
+  toggleClipSelection: (clipId) => {
+    const ids = get().selectedClipIds;
+    const next = ids.includes(clipId)
+      ? ids.filter((id) => id !== clipId)
+      : [...ids, clipId];
+    set({
+      selectedClipIds: next,
+      selectedClipId: next.length > 0 ? next[next.length - 1] : null,
+    });
+  },
+  selectClips: (clipIds) =>
+    set({
+      selectedClipIds: clipIds,
+      selectedClipId: clipIds.length > 0 ? clipIds[clipIds.length - 1] : null,
+    }),
   setZoom: (zoom) => set({ zoom: Math.min(300, Math.max(12, zoom)) }),
   showToast(message) {
     set({ toastMessage: message });
@@ -303,7 +355,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       (f) =>
         f.type.startsWith("video/") ||
         f.type.startsWith("audio/") ||
-        /\.(mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg)$/i.test(f.name),
+        f.type.startsWith("image/") ||
+        /\.(mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|jpe?g|png|webp|gif|avif)$/i.test(f.name),
     );
     const imported: MediaAsset[] = [];
     for (const file of files) {
@@ -324,7 +377,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         if (asset.metadata.hasAudio) {
           void previewAudio.decodeAsset(asset.id);
         }
-        // Background enrichment: filmstrip + waveform.
+        // Background enrichment: filmstrip/thumbnail + waveform.
         void enrichAsset(asset, set, get);
       } catch (err) {
         console.error("[import] failed", file.name, err);
@@ -340,22 +393,40 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const { project } = get();
     const asset = project.mediaAssets.find((a) => a.id === assetId);
     if (!asset) return;
-    const isAudio = asset.type === "audio";
     get().execute({
       label: "Add clip",
       apply(draft) {
-        const trackType = isAudio ? "audio" : "video";
-        const startUs = draft.tracks
-          .filter((t) => t.type === trackType)
-          .flatMap((t) => t.clips)
-          .reduce((max, c) => Math.max(max, c.startUs + c.durationUs), 0);
-        addClipToTrack(draft, trackType, {
-          startUs,
-          durationUs: asset.metadata.durationUs,
-          sourceStartUs: 0,
-          sourceDurationUs: asset.metadata.durationUs,
-          assetId: asset.id,
-        });
+        if (asset.type === "audio") {
+          appendAssetClip(draft, asset, "audio", {});
+          return;
+        }
+        if (asset.type === "image") {
+          // Images are overlays: when main-video content already exists they
+          // land PiP-style on a NEW topmost visual lane; otherwise they go
+          // full-frame on the base lane.
+          const hasMainVideo = draft.tracks.some((t) =>
+            t.type === "video" && t.clips.some((c) => c.assetId &&
+              draft.mediaAssets.find((a) => a.id === c.assetId)?.type === "video"));
+          if (hasMainVideo) {
+            const overlay = opAddTrack(draft, "video");
+            addClipToTrackById(draft, overlay.id, {
+              startUs: 0,
+              durationUs: asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US,
+              sourceStartUs: 0,
+              assetId: asset.id,
+              transform: { x: 0, y: 0.22, scaleX: 0.5, scaleY: 0.5, rotation: 0, opacity: 1 },
+            });
+          } else {
+            appendAssetClip(draft, asset, "video", {
+              durationUs: asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US,
+              // Stills have no intrinsic length: omit sourceDurationUs so
+              // trim-end can extend them arbitrarily.
+              sourceStartUs: 0,
+            });
+          }
+          return;
+        }
+        appendAssetClip(draft, asset, "video", {});
       },
     });
   },
@@ -403,6 +474,22 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       },
     });
     if (get().selectedClipId === clipId) set({ selectedClipId: null });
+    set({ selectedClipIds: get().selectedClipIds.filter((id) => id !== clipId) });
+  },
+
+  deleteSelectedClips() {
+    const ids = get().selectedClipIds;
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    get().execute({
+      label: ids.length > 1 ? `Delete ${ids.length} clips` : "Delete clip",
+      apply(draft) {
+        for (const track of draft.tracks) {
+          track.clips = track.clips.filter((c) => !idSet.has(c.id));
+        }
+      },
+    });
+    set({ selectedClipIds: [], selectedClipId: null });
   },
 
   moveClip(clipId, newStartUs) {
@@ -482,6 +569,103 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         if (found) found.clip.gain = Math.max(0, Math.min(2, gain));
       },
     });
+  },
+
+  updateClipTransform(clipId, patch) {
+    get().execute({
+      label: "Transform clip",
+      // Coalesced: a drag produces dozens of micro-updates that must undo as
+      // ONE gesture, exactly like caption/overlay text editing.
+      coalesceKey: `transform:${clipId}`,
+      apply(draft) {
+        const found = findClip(draft, clipId);
+        if (!found) return;
+        found.clip.transform = {
+          ...DEFAULT_TRANSFORM,
+          ...found.clip.transform,
+          ...patch,
+        };
+      },
+    });
+  },
+
+  // -------------------------------------------------------------------------
+  // Track management (multi-layer timeline)
+  // -------------------------------------------------------------------------
+
+  addTimelineTrack(type) {
+    get().execute({
+      label: "Add track",
+      apply(draft) {
+        opAddTrack(draft, type);
+      },
+    });
+  },
+
+  removeTimelineTrack(trackId) {
+    if (get().project.tracks.length <= 1) {
+      get().showToast("The timeline needs at least one track.");
+      return;
+    }
+    get().execute({
+      label: "Remove track",
+      apply(draft) {
+        opRemoveTrack(draft, trackId);
+      },
+    });
+    if (get().dropTargetTrackId === trackId) set({ dropTargetTrackId: null });
+  },
+
+  moveTrackLayer(trackId, direction) {
+    get().execute({
+      label: direction > 0 ? "Raise layer" : "Lower layer",
+      apply(draft) {
+        opMoveTrackWithinGroup(draft, trackId, direction);
+      },
+    });
+  },
+
+  toggleTrackMuted(trackId) {
+    get().execute({
+      label: "Toggle track mute",
+      apply(draft) {
+        const track = draft.tracks.find((t) => t.id === trackId);
+        if (track) track.muted = !track.muted;
+      },
+    });
+  },
+
+  toggleTrackHidden(trackId) {
+    get().execute({
+      label: "Toggle track visibility",
+      apply(draft) {
+        const track = draft.tracks.find((t) => t.id === trackId);
+        if (track) track.hidden = !track.hidden;
+      },
+    });
+  },
+
+  toggleTrackLocked(trackId) {
+    get().execute({
+      label: "Toggle track lock",
+      apply(draft) {
+        const track = draft.tracks.find((t) => t.id === trackId);
+        if (track) track.locked = !track.locked;
+      },
+    });
+  },
+
+  moveClipToTrack(clipId, targetTrackId, newStartUs) {
+    get().execute({
+      label: "Move clip to track",
+      apply(draft) {
+        opMoveClipToTrack(draft, clipId, targetTrackId, newStartUs);
+      },
+    });
+  },
+
+  setDropTargetTrack(trackId) {
+    if (get().dropTargetTrackId !== trackId) set({ dropTargetTrackId: trackId });
   },
 
   // -------------------------------------------------------------------------
@@ -697,6 +881,7 @@ async function hydrateFromSaved(
     waveforms,
     playheadUs: 0,
     selectedClipId: null,
+    selectedClipIds: [],
   });
 
   // Decode audio for preview playback.
@@ -795,4 +980,29 @@ function defaultOverlay(
     animation: "pop-in",
     maxWidth: 0.86,
   };
+}
+
+/** Appends an asset clip at the end of the last track of `trackType`.
+ *  `overrides` lets callers special-case stills (no intrinsic length). */
+function appendAssetClip(
+  draft: EditorProject,
+  asset: MediaAsset,
+  trackType: "video" | "audio",
+  overrides: { durationUs?: number; sourceStartUs?: number; transform?: TimelineClip["transform"] },
+): void {
+  const startUs = draft.tracks
+    .filter((t) => t.type === trackType)
+    .flatMap((t) => t.clips)
+    .reduce((max, c) => Math.max(max, c.startUs + c.durationUs), 0);
+  const durationUs = overrides.durationUs ?? asset.metadata.durationUs;
+  addClipToTrack(draft, trackType, {
+    startUs,
+    durationUs,
+    sourceStartUs: overrides.sourceStartUs ?? 0,
+    // Omitting sourceDurationUs (stills) leaves trimming unbounded.
+    sourceDurationUs:
+      overrides.durationUs === undefined ? asset.metadata.durationUs : undefined,
+    assetId: asset.id,
+    transform: overrides.transform,
+  });
 }

@@ -22,16 +22,22 @@ export function getPrimaryTrack(project: { tracks: TimelineTrack[] }, type: Trac
   return project.tracks.find((t) => t.type === type);
 }
 
-/** All clips active at `timeUs`, in render order (track order). */
+/** All clips active at `timeUs`, in render order (track order).
+ *
+ *  Z-ORDER RULE: within the array, video tracks paint first (bottom) and
+ *  graphics tracks (caption/hook/cta/text) paint after (top); each group
+ *  keeps the project's track-array order. Hidden tracks are skipped — they
+ *  are visually absent but their audio still plays. */
 export function getActiveClips(
   project: { tracks: TimelineTrack[] },
   timeUs: number,
   include?: TrackType[],
 ): ActiveClip[] {
   const out: ActiveClip[] = [];
-  for (const track of project.tracks) {
+  for (const track of renderOrderedTracks(project.tracks)) {
     if (include && !include.includes(track.type)) continue;
     if (track.type === "audio") continue; // audio is not rendered
+    if (track.hidden) continue; // hidden lanes don't paint
     for (const clip of track.clips) {
       if (timeUs >= clip.startUs && timeUs < clip.startUs + clip.durationUs) {
         const local = timeUs - clip.startUs;
@@ -46,6 +52,15 @@ export function getActiveClips(
     }
   }
   return out;
+}
+
+/** Visual paint order: media (video/image) layers bottom, graphics layers
+ *  (captions + text overlays) top. Array order within each group is kept.
+ *  The compositor and any future renderer must agree on this. */
+export function renderOrderedTracks(tracks: TimelineTrack[]): TimelineTrack[] {
+  const rank = (type: TrackType): number =>
+    type === "video" ? 0 : type === "audio" ? 2 : 1;
+  return [...tracks].sort((a, b) => rank(a.type) - rank(b.type));
 }
 
 export function findClip(project: { tracks: TimelineTrack[] }, clipId: string):

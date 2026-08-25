@@ -7,7 +7,7 @@
  */
 import type { MediaAsset, MediaAssetMetadata } from "../model/types";
 import { secondsToUs, usToSeconds } from "../model/defaults";
-import { MediaEngine } from "../../media/MediaEngine";
+import { MediaEngine, isImageFile } from "../../media/MediaEngine";
 import { MediaError } from "../../media/errors";
 import { mediaRepository } from "../persistence/ProjectRepository";
 
@@ -33,13 +33,15 @@ export class MediaLibraryService {
       file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
     const isAudio =
       file.type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg)$/i.test(file.name);
-    if (!isVideo && !isAudio) throw new MediaError("UNSUPPORTED_CONTAINER");
+    const isImage = isImageFile(file);
+    if (!isVideo && !isAudio && !isImage)
+      throw new MediaError("UNSUPPORTED_CONTAINER");
 
     const { metadata } = await this.probe(file);
     const asset: MediaAsset = {
       id: `asset-${Math.random().toString(36).slice(2, 12)}`,
       name: file.name,
-      type: isVideo ? "video" : "audio",
+      type: isImage ? "image" : isVideo ? "video" : "audio",
       mimeType: file.type || "application/octet-stream",
       sizeBytes: file.size,
       metadata,
@@ -55,6 +57,13 @@ export class MediaLibraryService {
 
   /** Generates filmstrip + waveform for the timeline UI. */
   async enrich(asset: MediaAsset): Promise<EnrichmentResult> {
+    if (asset.type === "image") {
+      return {
+        // One still thumbnail rides the filmstrip slot; waveform stays silent.
+        filmstrip: [MediaEngine.generateImageThumbnail(asset.id) ?? ""].filter(Boolean),
+        waveform: new Float32Array(0),
+      };
+    }
     const result: EnrichmentResult = {
       waveform: await MediaEngine.computeWaveform(asset.id, 600),
     };
@@ -109,8 +118,12 @@ export class MediaLibraryService {
       assets.push(stored.asset);
       if (asset.type === "video") {
         filmstrips[asset.id] = await MediaEngine.generateFilmstrip(asset.id, 8);
+      } else if (asset.type === "image") {
+        filmstrips[asset.id] = [MediaEngine.generateImageThumbnail(asset.id) ?? ""].filter(Boolean);
       }
-      waveforms[asset.id] = await MediaEngine.computeWaveform(asset.id, 600);
+      if (asset.type !== "image") {
+        waveforms[asset.id] = await MediaEngine.computeWaveform(asset.id, 600);
+      }
     }
     return { assets, filmstrips, waveforms };
   }

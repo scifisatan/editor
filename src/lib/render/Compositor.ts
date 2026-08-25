@@ -5,8 +5,11 @@
  * timestamp. The same code path runs on the main thread (preview canvas) and
  * inside the export worker (OffscreenCanvas), guaranteeing WYSIWYG export.
  *
- * Render hierarchy:
- *   background → video tracks (in order) → captions → hooks → CTAs
+ * Render hierarchy (bottom → top):
+ *   background → media layers, in track order (video + image clips; every
+ *   track past the first composites over the previous one — that's the
+ *   picture-in-picture / overlay stack, positioned via clip.transform)
+ *   → captions → text overlays (hook/cta/text), also stacked per track.
  */
 import type { EditorProject } from "../editor/model/types";
 import { getActiveClips } from "../editor/timeline/TimelineEngine";
@@ -61,13 +64,18 @@ export async function renderProject(
 
   const active = getActiveClips(project, timeUs);
 
-  // --- Phase 1: resolve all video frames BEFORE painting anything. ---
+  // --- Phase 1: resolve all visual frames BEFORE painting anything. ---
   // This keeps every render atomic: the canvas transitions directly from
   // the previous composed frame to the next one, never through an
   // intermediate background-only state (which would cause flicker).
-  const videoItems = active.filter((a) => a.track.type === "video" && a.clip.assetId);
+  // Covers BOTH video and image assets — images resolve synchronously-ish
+  // from MediaEngine's static cache but share the same await path so the
+  // paint phase stays uniform.
+  const mediaItems = active.filter(
+    (a) => a.track.type === "video" && a.clip.assetId,
+  );
   const bitmaps = await Promise.all(
-    videoItems.map(async (item) => {
+    mediaItems.map(async (item) => {
       try {
         return await options.resolveFrame(item.clip.assetId!, item.sourceTimeUs);
       } catch (err) {
@@ -82,7 +90,7 @@ export async function renderProject(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawBackground(ctx, width, height, project.canvas.backgroundColor);
 
-  videoItems.forEach((item, i) => {
+  mediaItems.forEach((item, i) => {
     const bitmap = bitmaps[i];
     if (!bitmap) return;
     ctx.save();
@@ -113,7 +121,7 @@ export async function renderProject(
     );
   }
 
-  // --- Hooks & CTAs (text overlays) ---
+  // --- Text overlays (hook/cta/text) — stacked across all their tracks ---
   for (const trackType of ["hook", "cta", "text"] as const) {
     for (const item of active.filter((a) => a.track.type === trackType)) {
       if (!item.clip.overlay) continue;
