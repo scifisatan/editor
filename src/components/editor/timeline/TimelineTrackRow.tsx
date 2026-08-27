@@ -4,6 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { TimelineClip as ClipModel, TimelineTrack } from "@/lib/editor/model/types";
 import { canPlaceClipOnTrack } from "@/lib/editor/timeline/TimelineOperations";
+import {
+  collectSnapPoints,
+  resolveClipSnap,
+  resolveSnap,
+  snapThresholdUs,
+} from "@/lib/editor/timeline/TimelineSnapping";
 import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
 import { cx } from "@/components/ui";
 import { IconVolumeMute, IconLock } from "@/components/icons";
@@ -41,7 +47,6 @@ export default function TimelineTrackRow({
 }) {
   const moveClip = useEditorStore((s) => s.moveClip);
   const trimClip = useEditorStore((s) => s.trimClip);
-  const playheadUs = useEditorStore((s) => s.playheadUs);
   const filmstrips = useEditorStore((s) => s.filmstrips);
   const waveforms = useEditorStore((s) => s.waveforms);
   const mediaAssets = useEditorStore((s) => s.project.mediaAssets);
@@ -53,33 +58,6 @@ export default function TimelineTrackRow({
   const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
   const isDropTarget = dropTargetTrackId === track.id;
 
-  // Snap candidates: playhead + all other clip edges.
-  const snapPoints = (() => {
-    const pts = new Set<number>([0, playheadUs]);
-    for (const t of useEditorStore.getState().project.tracks) {
-      if (t.id === track.id) continue;
-      for (const c of t.clips) {
-        pts.add(c.startUs);
-        pts.add(c.startUs + c.durationUs);
-      }
-    }
-    return [...pts];
-  })();
-
-  const snapThresholdUs = Math.round(10 / pxPerUs);
-  const snapTo = (us: number): number => {
-    let best = us;
-    let bestDist = Infinity;
-    for (const p of snapPoints) {
-      const d = Math.abs(p - us);
-      if (d < bestDist) {
-        bestDist = d;
-        best = p;
-      }
-    }
-    return bestDist <= snapThresholdUs ? best : us;
-  };
-
   const beginDrag = (
     e: React.PointerEvent,
     clip: ClipModel,
@@ -88,6 +66,19 @@ export default function TimelineTrackRow({
     if (track.locked) return; // locked lanes reject move AND trim
     e.stopPropagation();
     e.preventDefault();
+
+    // Snap candidates are frozen for the duration of the drag: recomputing
+    // them per pointermove would let a clip snap to the edge it is itself
+    // creating as it moves.
+    const store = useEditorStore.getState();
+    const points = collectSnapPoints(store.project, {
+      playheadUs: store.playheadUs,
+      excludeClipIds: [clip.id],
+    });
+    const thresholdUs = snapThresholdUs(pxPerUs);
+    /** Alt is the standard momentary snap bypass — held, the drag is free. */
+    let bypass = e.altKey;
+    const snappingOn = () => useEditorStore.getState().snapEnabled && !bypass;
     const state: DragState = {
       clipId: clip.id,
       mode,
@@ -112,19 +103,19 @@ export default function TimelineTrackRow({
     const onMove = (ev: PointerEvent) => {
       const cur = dragRef.current;
       if (!cur) return;
+      bypass = ev.altKey;
       const deltaUs = Math.round((ev.clientX - cur.startX) / pxPerUs);
       let nextStart = cur.origStartUs;
       let nextDur = cur.origDurationUs;
+      let snappedAtUs: number | null = null;
 
       if (mode === "move") {
         nextStart = Math.max(0, cur.origStartUs + deltaUs);
-        // Snap by clip start and end.
-        const snappedStart = snapTo(nextStart);
-        const snappedEnd = snapTo(nextStart + nextDur);
-        if (Math.abs(snappedStart - nextStart) <= Math.abs(snappedEnd - (nextStart + nextDur))) {
-          nextStart = snappedStart;
-        } else {
-          nextStart = Math.max(0, snappedEnd - nextDur);
+        if (snappingOn()) {
+          // Both edges compete; the closer one wins.
+          const result = resolveClipSnap(nextStart, nextDur, points, thresholdUs);
+          nextStart = result.us;
+          snappedAtUs = result.point?.us ?? null;
         }
         // Cross-lane: highlight compatible rows while hovering them.
         const hoverId = trackAtPoint(ev);
@@ -143,13 +134,27 @@ export default function TimelineTrackRow({
       } else if (mode === "trim-start") {
         const minDur = Math.min(cur.origDurationUs - 100_000, cur.origStartUs + cur.origDurationUs);
         let newStart = Math.max(0, Math.min(minDur, cur.origStartUs + deltaUs));
-        newStart = snapTo(newStart);
+        if (snappingOn()) {
+          const result = resolveSnap(newStart, points, thresholdUs);
+          newStart = result.us;
+          snappedAtUs = result.point?.us ?? null;
+        }
         newStart = Math.max(0, Math.min(newStart, cur.origStartUs + cur.origDurationUs - 100_000));
         nextDur = cur.origStartUs + cur.origDurationUs - newStart;
         nextStart = newStart;
       } else if (mode === "trim-end") {
-        nextDur = Math.max(100_000, snapTo(cur.origStartUs + cur.origDurationUs + deltaUs) - cur.origStartUs);
+        let newEnd = cur.origStartUs + cur.origDurationUs + deltaUs;
+        if (snappingOn()) {
+          const result = resolveSnap(newEnd, points, thresholdUs);
+          newEnd = result.us;
+          snappedAtUs = result.point?.us ?? null;
+        }
+        nextDur = Math.max(100_000, newEnd - cur.origStartUs);
       }
+
+      // The indicator marks the point that captured the drag, so it explains
+      // the jump rather than just accompanying it.
+      useEditorStore.getState().setActiveSnap(snappedAtUs);
 
       const updated: DragState = { ...cur, previewStartUs: nextStart, previewDurationUs: nextDur };
       dragRef.current = updated;
@@ -164,6 +169,7 @@ export default function TimelineTrackRow({
       setDrag(null);
       const store = useEditorStore.getState();
       store.setDropTargetTrack(null);
+      store.setActiveSnap(null);
       if (!cur) return;
       if (cur.mode === "move") {
         if (cur.hoverTrackId) {

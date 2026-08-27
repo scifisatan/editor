@@ -380,3 +380,29 @@ export function reconcileCaptionWords(
   }
   return out;
 }
+
+/**
+ * Trims a clip down to one side of a timeline position — the "split and remove
+ * left/right" pair every NLE binds to Q and W.
+ *
+ * It is expressed as a trim rather than a split-then-delete so the source
+ * offset bookkeeping in `trimClip` applies: keeping the right half advances
+ * `sourceStartUs`, which a naive start/duration edit would leave pointing at
+ * the wrong frame of the media.
+ */
+export function trimClipToSide(
+  project: EditorProject,
+  clipId: string,
+  atUs: number,
+  keep: "left" | "right",
+): boolean {
+  if (!canSplitAt(project, clipId, atUs)) return false;
+  const found = findClip(project, clipId);
+  if (!found) return false;
+  if (keep === "right") {
+    trimClip(project, clipId, { newStartUs: atUs });
+  } else {
+    trimClip(project, clipId, { newDurationUs: atUs - found.clip.startUs });
+  }
+  return true;
+}

@@ -143,6 +143,8 @@ export interface IconButtonProps
   icon: ReactNode;
   variant?: Variant;
   size?: Size;
+  /** Toggle state. Omit entirely for buttons that are not toggles — passing
+   *  `false` is what marks a control as a toggle that is currently OFF. */
   active?: boolean;
   tooltipSide?: "top" | "bottom" | "left" | "right";
 }
@@ -156,7 +158,7 @@ export function IconButton({
   icon,
   variant = "ghost",
   size = "md",
-  active = false,
+  active,
   tooltipSide = "bottom",
   className,
   ...rest
@@ -173,7 +175,10 @@ export function IconButton({
         render={
           <CossButton
             aria-label={label}
-            aria-pressed={active || undefined}
+            // Passed through as-is: `aria-pressed="false"` is what keeps an
+            // off toggle recognisable AS a toggle. Collapsing it to undefined
+            // made a switched-off control announce no state at all.
+            aria-pressed={active}
             variant={active ? "secondary" : VARIANT_MAP[variant]}
             size={iconSize}
             className={cn(active && "text-primary", className)}

@@ -429,3 +429,19 @@ export const IconImage = (p: IconProps) => (
     <path d="m4.6 17.6 4.8-4.6 3.2 3 3-2.8 4 3.8" />
   </Svg>
 );
+
+/** Magnet — snapping. The two poles read at 14px where a horseshoe outline
+ *  alone collapses into a blob. */
+export const IconMagnet = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 19v-7a6 6 0 0 1 12 0v7" />
+    <path d="M6 15.4h4.4M13.6 15.4H18" />
+  </Svg>
+);
+
+export const IconCopy = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="8.6" y="8.6" width="11" height="11" rx="2.2" />
+    <path d="M15.4 5.4H6.6a2.2 2.2 0 0 0-2.2 2.2v8.8" />
+  </Svg>
+);

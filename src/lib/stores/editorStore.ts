@@ -44,7 +44,13 @@ import {
   removeTrack as opRemoveTrack,
   splitClipAt,
   trimClip as opTrimClip,
+  trimClipToSide as opTrimClipToSide,
 } from "../editor/timeline/TimelineOperations";
+import {
+  copyClips,
+  pasteClips as opPasteClips,
+  type TimelineClipboard,
+} from "../editor/timeline/TimelineClipboard";
 import { findClip, projectDurationUs } from "../editor/timeline/TimelineEngine";
 import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
@@ -71,6 +77,11 @@ export interface EditorUIState {
   layoutMode: LayoutMode;
   /** Transient cross-lane drag feedback — never persisted. */
   dropTargetTrackId: string | null;
+  /** Whether clip drags latch onto neighbouring edges and the playhead. */
+  snapEnabled: boolean;
+  /** Timeline position of the snap currently holding a drag, for the
+   *  indicator line. Transient — set during a drag, cleared on drop. */
+  activeSnapUs: number | null;
 }
 
 export interface EditorStore extends EditorUIState {
@@ -144,6 +155,21 @@ export interface EditorStore extends EditorUIState {
   /** Cross-lane clip move (drag a clip onto another track row). */
   moveClipToTrack(clipId: string, targetTrackId: string, newStartUs?: number): void;
   setDropTargetTrack(trackId: string | null): void;
+  toggleSnapping(): void;
+  setActiveSnap(us: number | null): void;
+
+  // --- clipboard ---
+  /** Last copied/cut selection. Lives in memory only — the system clipboard
+   *  cannot carry a timeline clip, and reading it needs a permission prompt. */
+  clipboard: TimelineClipboard | null;
+  copySelectedClips(): void;
+  cutSelectedClips(): void;
+  /** Pastes at the playhead, selecting what landed. */
+  pasteClips(): void;
+  duplicateSelectedClips(): void;
+  /** Split-and-remove-one-side (Q / W): trims the selection down to the part
+   *  on `keep`'s side of the playhead. */
+  trimSelectionToSide(keep: "left" | "right"): void;
 
   // --- captions ---
   generateCaptions(language?: string): Promise<void>;
@@ -239,6 +265,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   filmstrips: {},
   waveforms: {},
   dropTargetTrackId: null,
+  snapEnabled: true,
+  activeSnapUs: null,
+  clipboard: null,
 
   async initialize() {
     try {
@@ -674,6 +703,120 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setDropTargetTrack(trackId) {
     if (get().dropTargetTrackId !== trackId) set({ dropTargetTrackId: trackId });
+  },
+
+  toggleSnapping() {
+    const next = !get().snapEnabled;
+    set({ snapEnabled: next, activeSnapUs: null });
+    get().showToast(next ? "Snapping on" : "Snapping off");
+  },
+
+  setActiveSnap(us) {
+    if (get().activeSnapUs !== us) set({ activeSnapUs: us });
+  },
+
+  // -------------------------------------------------------------------------
+  // Clipboard
+  // -------------------------------------------------------------------------
+
+  copySelectedClips() {
+    const { project, selectedClipIds } = get();
+    if (selectedClipIds.length === 0) return;
+    const clipboard = copyClips(project, selectedClipIds);
+    if (!clipboard) return;
+    set({ clipboard });
+    get().showToast(
+      clipboard.clips.length > 1
+        ? `Copied ${clipboard.clips.length} clips`
+        : "Copied clip",
+    );
+  },
+
+  cutSelectedClips() {
+    const { selectedClipIds } = get();
+    if (selectedClipIds.length === 0) return;
+    const clipboard = copyClips(get().project, selectedClipIds);
+    if (!clipboard) return;
+    // Set the clipboard BEFORE deleting: if the delete command throws, a cut
+    // that lost the clips without capturing them would be unrecoverable.
+    set({ clipboard });
+    const idSet = new Set(selectedClipIds);
+    get().execute({
+      label: selectedClipIds.length > 1 ? `Cut ${selectedClipIds.length} clips` : "Cut clip",
+      apply(draft) {
+        for (const track of draft.tracks) {
+          track.clips = track.clips.filter((c) => !idSet.has(c.id));
+        }
+      },
+    });
+    set({ selectedClipIds: [], selectedClipId: null });
+  },
+
+  pasteClips() {
+    const { clipboard, playheadUs } = get();
+    if (!clipboard) return;
+    let pasted: string[] = [];
+    get().execute({
+      label: clipboard.clips.length > 1 ? `Paste ${clipboard.clips.length} clips` : "Paste clip",
+      apply(draft) {
+        pasted = opPasteClips(draft, clipboard, playheadUs);
+      },
+    });
+    // Selecting the result is what makes paste-then-nudge work without a
+    // hunt for where the clips landed.
+    if (pasted.length > 0) {
+      set({ selectedClipIds: pasted, selectedClipId: pasted[0] });
+    }
+  },
+
+  duplicateSelectedClips() {
+    const { project, selectedClipIds } = get();
+    if (selectedClipIds.length === 0) return;
+    const snapshot = copyClips(project, selectedClipIds);
+    if (!snapshot) return;
+    // A duplicate lands immediately after the original rather than at the
+    // playhead — that is what makes it a duplicate and not a paste.
+    const anchorUs = Math.max(
+      ...snapshot.clips.map((c) => c.offsetUs + c.clip.durationUs),
+    );
+    const earliest = Math.min(
+      ...project.tracks.flatMap((t) =>
+        t.clips.filter((c) => selectedClipIds.includes(c.id)).map((c) => c.startUs),
+      ),
+    );
+    let pasted: string[] = [];
+    get().execute({
+      label: selectedClipIds.length > 1 ? `Duplicate ${selectedClipIds.length} clips` : "Duplicate clip",
+      apply(draft) {
+        pasted = opPasteClips(draft, snapshot, earliest + anchorUs);
+      },
+    });
+    if (pasted.length > 0) {
+      set({ selectedClipIds: pasted, selectedClipId: pasted[0] });
+    }
+  },
+
+  trimSelectionToSide(keep) {
+    const { selectedClipIds, playheadUs, project } = get();
+    if (selectedClipIds.length === 0) return;
+    // Validate before executing — execute() clears the redo stack, so an
+    // op that trims nothing must not reach it.
+    const actionable = selectedClipIds.filter((id) => {
+      const found = findClip(project, id);
+      if (!found) return false;
+      const offset = playheadUs - found.clip.startUs;
+      return offset > 0 && offset < found.clip.durationUs;
+    });
+    if (actionable.length === 0) {
+      get().showToast("Move the playhead inside the selected clip first.");
+      return;
+    }
+    get().execute({
+      label: keep === "left" ? "Trim to left of playhead" : "Trim to right of playhead",
+      apply(draft) {
+        for (const id of actionable) opTrimClipToSide(draft, id, playheadUs, keep);
+      },
+    });
   },
 
   // -------------------------------------------------------------------------

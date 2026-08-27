@@ -7,6 +7,7 @@ import Sidebar from "./Sidebar";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
 import { TooltipProvider } from "@/components/ui";
+import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconAlert, IconInfo } from "@/components/icons";
 
 /* ------------------------------------------------------------- split sizing */
@@ -119,26 +120,91 @@ export default function Editor() {
       el instanceof HTMLElement &&
       (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
 
+    /**
+     * A modal owns the keyboard while it is up.
+     *
+     * These handlers live on `window`, so without this check every bare-letter
+     * shortcut still reached the timeline behind an open dialog: reading the
+     * export dialog and pressing W silently trimmed away half a clip. Escape
+     * and Tab are untouched — Base UI handles those on the dialog itself.
+     */
+    const modalIsOpen = () =>
+      document.querySelector(
+        '[data-slot="dialog-popup"], [data-slot="alert-dialog-popup"]',
+      ) !== null;
+
     const onKey = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
+      if (modalIsOpen()) return;
       const store = useEditorStore.getState();
 
-      // L3: bind the shortcuts the header buttons advertise.
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) store.redo();
-        else store.undo();
-        return;
+      // Modifier-led commands resolve first: `e.key` for ⌘C is still "c", so
+      // letting them fall through to the plain-key switch below would fire
+      // both the command and the bare-letter shortcut.
+      if (e.metaKey || e.ctrlKey) {
+        switch (e.key.toLowerCase()) {
+          case "z":
+            e.preventDefault();
+            if (e.shiftKey) store.redo();
+            else store.undo();
+            return;
+          case "c":
+            e.preventDefault();
+            store.copySelectedClips();
+            return;
+          case "x":
+            e.preventDefault();
+            store.cutSelectedClips();
+            return;
+          case "v":
+            e.preventDefault();
+            store.pasteClips();
+            return;
+          case "d":
+            e.preventDefault();
+            store.duplicateSelectedClips();
+            return;
+        }
       }
 
       switch (e.key) {
+        // K joins Space: the JKL cluster is the transport every NLE ships,
+        // and it keeps the editing hand on the home row.
         case " ":
+        case "k":
+        case "K":
           e.preventDefault();
           playbackController.toggle();
+          break;
+        case "j":
+        case "J":
+          e.preventDefault();
+          playbackController.seekTo(
+            Math.max(0, store.playheadUs - 1_000_000),
+          );
+          break;
+        case "l":
+        case "L":
+          e.preventDefault();
+          playbackController.seekTo(store.playheadUs + 1_000_000);
           break;
         case "s":
         case "S":
           store.splitSelectedAtPlayhead();
+          break;
+        // Q/W are split-and-discard-one-side — the fastest way to top and
+        // tail a clip without producing a fragment you then have to delete.
+        case "q":
+        case "Q":
+          store.trimSelectionToSide("left");
+          break;
+        case "w":
+        case "W":
+          store.trimSelectionToSide("right");
+          break;
+        case "n":
+        case "N":
+          store.toggleSnapping();
           break;
         case "Delete":
         case "Backspace":
@@ -172,6 +238,10 @@ export default function Editor() {
           break;
         case "Home":
           playbackController.seekTo(0);
+          break;
+        case "End":
+          e.preventDefault();
+          playbackController.seekTo(projectDurationUs(store.project));
           break;
         // Zoom shares the bracket keys with most NLEs.
         case "-":

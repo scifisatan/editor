@@ -25,8 +25,10 @@ import {
   IconEyeOff,
   IconFilm,
   IconKeyboard,
+  IconCopy,
   IconLock,
   IconLockOpen,
+  IconMagnet,
   IconMinus,
   IconMusic,
   IconPlus,
@@ -39,18 +41,56 @@ import {
 const MIN_VIEWPORT_SECONDS = 30;
 const TOOLBAR_HEIGHT = 42;
 
-const SHORTCUTS: Array<[string, string]> = [
-  ["Space", "Play / pause"],
-  ["S", "Split at playhead"],
-  ["Del", "Delete selection"],
-  ["← →", "Step one frame"],
-  ["⇧ ← →", "Step one second"],
-  ["Home", "Jump to start"],
-  ["⌘ A", "Select all clips"],
-  ["Esc", "Clear selection"],
-  ["− =", "Zoom out / in"],
-  ["⌘ Z", "Undo"],
-  ["⇧ ⌘ Z", "Redo"],
+/** Grouped the way the reference editors group them — a flat list of twenty
+ *  rows is a wall; four short labelled runs are scannable.
+ *
+ *  Keys are an ARRAY per row: alternatives get one chip each, so "Space K"
+ *  reads as two keys that both work rather than as one key called "Space K".
+ *  Chords stay in a single chip, because that is what they are. */
+const SHORTCUT_GROUPS: Array<{
+  title: string;
+  items: Array<[string[], string]>;
+}> = [
+  {
+    title: "Playback",
+    items: [
+      [["Space", "K"], "Play / pause"],
+      [["J", "L"], "Back / forward 1s"],
+      [["\u2190", "\u2192"], "Step one frame"],
+      [["\u21e7\u2190", "\u21e7\u2192"], "Step one second"],
+      [["Home", "End"], "Jump to start / end"],
+    ],
+  },
+  {
+    title: "Editing",
+    items: [
+      [["S"], "Split at playhead"],
+      [["Q"], "Trim to left of playhead"],
+      [["W"], "Trim to right of playhead"],
+      [["Del"], "Delete selection"],
+      [["N"], "Toggle snapping"],
+      [["\u2325 drag"], "Bypass snapping"],
+    ],
+  },
+  {
+    title: "Clipboard",
+    items: [
+      [["\u2318C"], "Copy selection"],
+      [["\u2318X"], "Cut selection"],
+      [["\u2318V"], "Paste at playhead"],
+      [["\u2318D"], "Duplicate selection"],
+    ],
+  },
+  {
+    title: "Selection & view",
+    items: [
+      [["\u2318A"], "Select all clips"],
+      [["Esc"], "Clear selection"],
+      [["\u2212", "="], "Zoom out / in"],
+      [["\u2318Z"], "Undo"],
+      [["\u21e7\u2318Z"], "Redo"],
+    ],
+  },
 ];
 
 export default function Timeline({ height }: { height: number }) {
@@ -63,6 +103,10 @@ export default function Timeline({ height }: { height: number }) {
   const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
   const toggleClipSelection = useEditorStore((s) => s.toggleClipSelection);
   const deleteSelectedClips = useEditorStore((s) => s.deleteSelectedClips);
+  const duplicateSelectedClips = useEditorStore((s) => s.duplicateSelectedClips);
+  const snapEnabled = useEditorStore((s) => s.snapEnabled);
+  const toggleSnapping = useEditorStore((s) => s.toggleSnapping);
+  const activeSnapUs = useEditorStore((s) => s.activeSnapUs);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const durationUs = Math.max(projectDurationUs(project), 0);
@@ -108,14 +152,19 @@ export default function Timeline({ height }: { height: number }) {
       style={{ height }}
     >
       {/* ------------------------------------------------------------ toolbar */}
+      {/* `overflow-x-auto` is the safety net, not the plan: the controls below
+          shed width in priority order first (the duplicated time readout goes,
+          then the zoom slider narrows), so scrolling only ever kicks in on a
+          genuinely tiny window instead of being the normal state. */}
       <div
-        className="flex shrink-0 items-center gap-1.5 border-b border-line-subtle px-2.5"
+        className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle px-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         style={{ height: TOOLBAR_HEIGHT }}
       >
         {/* Clip operations act on the selection, so they lead and they gray
             out together when there is nothing selected. */}
         <Button
           size="sm"
+          className="shrink-0"
           icon={<IconScissors size={13} />}
           disabled={!selectedClipId}
           onClick={() => useEditorStore.getState().splitSelectedAtPlayhead()}
@@ -124,6 +173,7 @@ export default function Timeline({ height }: { height: number }) {
         </Button>
         <Button
           size="sm"
+          className="shrink-0"
           variant={selectionCount > 0 ? "danger" : "secondary"}
           icon={<IconTrash size={13} />}
           disabled={selectionCount === 0}
@@ -132,14 +182,37 @@ export default function Timeline({ height }: { height: number }) {
           {selectionCount > 1 ? `Delete ${selectionCount}` : "Delete"}
         </Button>
 
-        <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
+        <IconButton
+          label="Duplicate  ⌘D"
+          icon={<IconCopy size={13} />}
+          size="sm"
+          tooltipSide="top"
+          disabled={selectionCount === 0}
+          onClick={() => duplicateSelectedClips()}
+        />
+
+        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-subtle" />
+
+        {/* Snapping is a MODE, so it has to be visible at rest rather than
+            living only on a keystroke — you should be able to tell why a clip
+            jumped without pressing anything. */}
+        <IconButton
+          label={snapEnabled ? "Snapping on  N" : "Snapping off  N"}
+          icon={<IconMagnet size={14} />}
+          size="sm"
+          tooltipSide="top"
+          active={snapEnabled}
+          onClick={() => toggleSnapping()}
+        />
+
+        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-subtle" />
 
         {/* Two near-identical "+ Layer" / "+ Audio" buttons competed for the
             same glance. One menu states the intent once and lists the kinds. */}
         <Menu>
           <MenuTrigger
             render={
-              <Button size="sm" icon={<IconPlus size={12} />}>
+              <Button size="sm" className="shrink-0" icon={<IconPlus size={12} />}>
                 Add track
               </Button>
             }
@@ -164,14 +237,17 @@ export default function Timeline({ height }: { height: number }) {
 
         <div className="flex-1" />
 
-        <span className="font-mono text-xs tabular-nums text-ink-muted">
+        {/* Hidden on narrow windows: the transport above the timeline already
+            shows this exact value, so it is pure duplication to spend width on
+            here when the primary controls need it. */}
+        <span className="hidden shrink-0 font-mono text-xs tabular-nums text-ink-muted lg:inline">
           {(playheadUs / 1e6).toFixed(2)}s
         </span>
 
-        <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
+        <span aria-hidden className="mx-1 hidden h-5 w-px shrink-0 bg-line-subtle lg:block" />
 
         {/* --------------------------------------------------------- zoom */}
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           <IconButton
             label="Zoom out  −"
             icon={<IconMinus size={14} />}
@@ -185,7 +261,9 @@ export default function Timeline({ height }: { height: number }) {
             max={300}
             value={zoom}
             onValueChange={(v) => setZoom(Array.isArray(v) ? v[0] : v)}
-            className="w-24 min-w-24"
+            // The −/+ buttons beside it still zoom, so on a narrow window the
+            // slider is the affordance to drop rather than the capability.
+            className="hidden w-24 min-w-12 shrink lg:block"
           />
           <IconButton
             label="Zoom in  ="
@@ -196,7 +274,7 @@ export default function Timeline({ height }: { height: number }) {
           />
         </div>
 
-        <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
+        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-subtle" />
 
         {/* Was an unlabelled <span>: invisible to screen readers and
             unreachable by keyboard. A popover also beats a tooltip here —
@@ -208,20 +286,35 @@ export default function Timeline({ height }: { height: number }) {
           >
             <IconKeyboard size={15} />
           </PopoverTrigger>
-          <PopoverPopup side="top" align="end" sideOffset={8} className="w-64">
-            <PopoverTitle className="mb-2 text-2xs font-semibold uppercase tracking-[0.09em] text-ink-faint">
+          {/* Two columns rather than one scrolling column: a reference you
+              have to scroll is a reference you stop opening. */}
+          <PopoverPopup side="top" align="end" sideOffset={8} className="w-[27rem]">
+            <PopoverTitle className="mb-2.5 text-2xs font-semibold uppercase tracking-[0.09em] text-ink-faint">
               Keyboard shortcuts
             </PopoverTitle>
-            <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
-              {SHORTCUTS.map(([key, desc]) => (
-                <div key={key} className="contents">
-                  <dt className="justify-self-start">
-                    <Kbd>{key}</Kbd>
-                  </dt>
-                  <dd className="text-2xs leading-tight text-ink-muted">{desc}</dd>
-                </div>
+            <div className="grid grid-cols-2 items-start gap-x-5 gap-y-3.5">
+              {SHORTCUT_GROUPS.map((group) => (
+                <section key={group.title}>
+                  <h4 className="mb-1.5 text-2xs font-medium text-ink-faint">
+                    {group.title}
+                  </h4>
+                  <dl className="grid grid-cols-[auto_1fr] items-center gap-x-2.5 gap-y-1">
+                    {group.items.map(([keys, desc]) => (
+                      <div key={desc} className="contents">
+                        <dt className="flex justify-self-start gap-1">
+                          {keys.map((k) => (
+                            <Kbd key={k}>{k}</Kbd>
+                          ))}
+                        </dt>
+                        <dd className="text-2xs leading-tight text-ink-muted">
+                          {desc}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
               ))}
-            </dl>
+            </div>
           </PopoverPopup>
         </Popover>
       </div>
@@ -285,6 +378,19 @@ export default function Timeline({ height }: { height: number }) {
               />
             </div>
           ))}
+
+          {/* Snap indicator — the line that explains the jump. Drawn under the
+              sticky gutter (z-10) so it never paints over the track names. */}
+          {activeSnapUs !== null && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 z-10 w-px bg-warn"
+              style={{
+                left: GUTTER_WIDTH + activeSnapUs * pxPerUs,
+                boxShadow: "0 0 5px var(--warn-line)",
+              }}
+            />
+          )}
 
           <TimelinePlayhead
             pxPerUs={pxPerUs}

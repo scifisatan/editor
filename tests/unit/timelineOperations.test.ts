@@ -14,6 +14,7 @@ import {
   moveClip,
   splitClipAt,
   trimClip,
+  trimClipToSide,
 } from "@/lib/editor/timeline/TimelineOperations";
 import type { EditorProject, TimelineClip, TimelineTrack } from "@/lib/editor/model/types";
 
@@ -290,5 +291,47 @@ describe("mergeCaptionClips", () => {
     const proj = captionPair(100_000);
     expect(mergeCaptionClips(proj, "c2", "c1")).toBe(true);
     expect(proj.tracks[0].clips[0].caption!.text).toBe("one two");
+  });
+});
+
+describe("trimClipToSide (split-and-remove, Q/W)", () => {
+  it("keeping the right advances the source offset", () => {
+    const p = project([
+      track("video", "t1", [
+        { id: "a", startUs: 2 * US, durationUs: 6 * US, sourceStartUs: 1 * US, sourceDurationUs: 6 * US },
+      ]),
+    ]);
+    expect(trimClipToSide(p, "a", 5 * US, "right")).toBe(true);
+    const c = p.tracks[0].clips[0];
+    expect(c.startUs).toBe(5 * US);
+    expect(c.durationUs).toBe(3 * US);
+    // The 3s of media that got cut off the head must be consumed from the
+    // source too, or the clip plays the wrong frames.
+    expect(c.sourceStartUs).toBe(4 * US);
+  });
+
+  it("keeping the left shortens without touching the source offset", () => {
+    const p = project([
+      track("video", "t1", [
+        { id: "a", startUs: 2 * US, durationUs: 6 * US, sourceStartUs: 1 * US, sourceDurationUs: 6 * US },
+      ]),
+    ]);
+    expect(trimClipToSide(p, "a", 5 * US, "left")).toBe(true);
+    const c = p.tracks[0].clips[0];
+    expect(c.startUs).toBe(2 * US);
+    expect(c.durationUs).toBe(3 * US);
+    expect(c.sourceStartUs).toBe(1 * US);
+  });
+
+  it("refuses a position outside the clip, leaving it untouched", () => {
+    const p = project([track("video", "t1", [{ id: "a", startUs: 2 * US, durationUs: 6 * US }])]);
+    expect(trimClipToSide(p, "a", 20 * US, "left")).toBe(false);
+    expect(p.tracks[0].clips[0].durationUs).toBe(6 * US);
+  });
+
+  it("refuses exactly on an edge — the result would be an empty clip", () => {
+    const p = project([track("video", "t1", [{ id: "a", startUs: 2 * US, durationUs: 6 * US }])]);
+    expect(trimClipToSide(p, "a", 2 * US, "right")).toBe(false);
+    expect(trimClipToSide(p, "a", 8 * US, "left")).toBe(false);
   });
 });
