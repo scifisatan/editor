@@ -11,9 +11,12 @@ import { RULER_HEIGHT } from "./trackTheme";
 export default function TimelinePlayhead({
   pxPerUs,
   heightRef,
+  offsetPx = 0,
 }: {
   pxPerUs: number;
   heightRef: React.RefObject<HTMLDivElement | null>;
+  /** Width of the track gutter, which shares the scroll container. */
+  offsetPx?: number;
 }) {
   const playheadUs = useEditorStore((s) => s.playheadUs);
   const lineRef = useRef<HTMLDivElement>(null);
@@ -35,12 +38,19 @@ export default function TimelinePlayhead({
   return (
     <div
       ref={lineRef}
-      className="pointer-events-none absolute top-0 z-20 w-px bg-accent"
-      style={{ left: playheadUs * pxPerUs, boxShadow: "0 0 6px var(--accent-glow)" }}
+      className="pointer-events-none absolute top-0 z-10 w-px bg-primary"
+      style={{
+        left: offsetPx + playheadUs * pxPerUs,
+        boxShadow: "0 0 6px var(--cobalt-glow)",
+      }}
     >
       {/* Handle — a flag sitting in the ruler band. */}
       <div
-        className="pointer-events-auto absolute top-0 left-1/2 flex w-[13px] -translate-x-1/2 cursor-ew-resize items-start justify-center rounded-b-[4px] bg-accent shadow-e1"
+        // Sticky rather than absolute: the ruler is pinned to the top of the
+        // scroll container, so its scrubber flag has to stay with it instead of
+        // sliding away up the timeline. Centring is done with a margin — a
+        // `left` offset would make it stick horizontally too.
+        className="pointer-events-auto sticky top-0 -ml-[6px] flex w-[13px] cursor-ew-resize items-start justify-center rounded-b-[4px] bg-primary shadow-e1"
         title="Drag to scrub"
         style={{ height: RULER_HEIGHT - 12 }}
         onPointerDown={(e) => {

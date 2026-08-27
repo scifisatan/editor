@@ -18,7 +18,11 @@ export default function CaptionStylePicker() {
   return (
     <section>
       <SectionLabel>Caption style</SectionLabel>
-      <div className="grid grid-cols-2 gap-2">
+      <div
+        role="radiogroup"
+        aria-label="Caption style"
+        className="grid grid-cols-2 gap-2"
+      >
         {project.captionStyles.map((style) => (
           <StyleCard
             key={style.id}
@@ -32,6 +36,26 @@ export default function CaptionStylePicker() {
     </section>
   );
 }
+
+/* -------------------------------------------------------------- preview box */
+
+/** CSS size of the preview band. */
+const BOX_W = 168;
+const BOX_H = 68;
+
+/**
+ * The renderer derives type size from the frame height it is handed
+ * (`fontSize * canvasH`), so the old preview — a 240×120 canvas standing in
+ * for a 1080×1920 frame — asked for 6px type and got the 8px floor, shrunk
+ * again on the way to a 160px-wide box. Every preset came out as the same
+ * illegible smudge.
+ *
+ * Painting a *crop* fixes it: the renderer is told the real frame height, and
+ * the context is translated so only the caption band lands in the canvas. Type
+ * is then sized as it will actually export, and the presets become
+ * distinguishable at a glance.
+ */
+const FRAME_H = Math.round(BOX_W * (16 / 9));
 
 function StyleCard({
   style,
@@ -57,15 +81,23 @@ function StyleCard({
       const { drawCaption } = await import("@/lib/render/TextRenderer");
       if (cancelled) return;
 
-      const W = 240;
-      const H = 120;
-      ctx.clearRect(0, 0, W, H);
+      // Backing store follows the display density so the type stays crisp.
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      canvas.width = Math.round(BOX_W * dpr);
+      canvas.height = Math.round(BOX_H * dpr);
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = "#050609";
-      ctx.fillRect(0, 0, W, H);
-      drawCaption(ctx, W, H, sampleText ?? "THIS IS A CAPTION", undefined, style, {
+      ctx.fillRect(0, 0, BOX_W, BOX_H);
+
+      // Slide the notional full frame up so its middle band is what shows.
+      ctx.save();
+      ctx.translate(0, -(FRAME_H / 2 - BOX_H / 2));
+      drawCaption(ctx, BOX_W, FRAME_H, sampleText ?? "THIS IS A CAPTION", undefined, style, {
         localTimeUs: 10_000_000,
         positionY: 0.5,
       });
+      ctx.restore();
     };
     void draw();
     return () => {
@@ -76,30 +108,35 @@ function StyleCard({
   return (
     <button
       onClick={onSelect}
-      aria-pressed={active}
+      role="radio"
+      aria-checked={active}
+      aria-label={style.name}
       className={cx(
-        "group relative overflow-hidden rounded-md border transition-all duration-200 ease-out",
+        "group relative cursor-pointer overflow-hidden rounded-lg border",
+        "transition-colors duration-(--dur-1)",
         active
-          ? "border-accent shadow-glow"
+          ? "border-primary shadow-glow"
           : "border-line hover:border-line-strong",
       )}
     >
-      <canvas ref={canvasRef} width={240} height={120} className="block w-full" />
-
-      {/* Legibility scrim so the name never fights the preview. */}
-      <span
+      <canvas
+        ref={canvasRef}
+        className="block w-full"
+        style={{ height: BOX_H }}
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-linear-to-t from-black/80 to-transparent"
       />
-      <span className="absolute bottom-1.5 left-2 text-[10px] font-medium text-white">
-        {style.name}
-      </span>
 
-      {active && (
-        <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-accent-fg">
-          <IconCheck size={10} strokeWidth={3} />
-        </span>
-      )}
+      {/* Name sits on its own strip rather than over the type — a scrim across
+          the bottom of the band was covering the very descenders that tell
+          "Bold" and "Hormozi" apart. */}
+      <span className="flex items-center justify-between gap-1 border-t border-line-subtle bg-surface-2 px-2 py-1 text-[10px] font-medium text-ink-muted group-hover:text-ink">
+        {style.name}
+        {active && (
+          <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <IconCheck size={9} strokeWidth={3} />
+          </span>
+        )}
+      </span>
     </button>
   );
 }

@@ -175,7 +175,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
                     className={cx(
                       "flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors",
                       Math.abs(positionY - a.y) < 0.02
-                        ? "bg-surface-4 text-accent"
+                        ? "bg-surface-4 text-primary"
                         : "text-ink-faint hover:text-ink",
                     )}
                   >
@@ -221,7 +221,7 @@ function ToggleChip({
         className={cx(
           "flex h-8 w-8 items-center justify-center rounded-sm border transition-colors duration-150",
           active
-            ? "border-accent-line bg-accent-soft text-accent"
+            ? "border-primary-line bg-primary-soft text-primary"
             : "border-line bg-surface-1 text-ink-faint hover:text-ink hover:border-line-strong",
         )}
       >

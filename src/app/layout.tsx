@@ -33,7 +33,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
+    <html
+      lang="en"
+      // The editor is dark-only; `dark` is pinned rather than left to the OS so
+      // Coss's dark-variant styles can never disagree with the token palette.
+      className={`dark ${geistSans.variable} ${geistMono.variable}`}
+    >
       <body className="font-sans antialiased overflow-hidden">{children}</body>
     </html>
   );

@@ -161,7 +161,7 @@ export function SuggestionButton({
   return (
     <button
       onClick={onClick}
-      className="group flex w-full items-start gap-2 rounded-md border border-transparent bg-surface-2 px-3 py-2.5 text-left transition-colors duration-150 hover:border-accent-line hover:bg-surface-3"
+      className="group flex w-full items-start gap-2 rounded-md border border-transparent bg-surface-2 px-3 py-2.5 text-left transition-colors duration-150 hover:border-primary-line hover:bg-surface-3"
     >
       <span className="mt-px text-xs leading-snug text-ink-muted transition-colors group-hover:text-ink">
         <span className="text-ink-faint">“</span>

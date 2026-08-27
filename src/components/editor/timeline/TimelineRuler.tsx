@@ -9,15 +9,36 @@ import { RULER_HEIGHT } from "./trackTheme";
  * Drawn on canvas rather than in DOM because at 300 px/s a thirty-second
  * project would otherwise mean thousands of tick elements.
  */
+
+/* Canvas `ctx.font` is parsed by the CSS font shorthand grammar but resolved
+   against no element, so `var(--font-geist-mono)` is not a valid family there:
+   the whole assignment is rejected and the context silently keeps whatever it
+   had — the default `10px sans-serif`. Literal families are the only ones that
+   survive, so the stack is spelled out. */
+const LABEL_FONT =
+  '500 10px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
+
+const COLOR = {
+  bg: "#0e1014",
+  past: "#0b0d11",
+  minor: "rgba(255,255,255,0.14)",
+  major: "rgba(255,255,255,0.34)",
+  label: "#9aa3b2",
+  base: "rgba(255,255,255,0.055)",
+};
+
 export default function TimelineRuler({
   widthUs,
   pxPerUs,
   onSeek,
+  durationUs = 0,
   height = RULER_HEIGHT,
 }: {
   widthUs: number;
   pxPerUs: number;
   onSeek: (timeUs: number) => void;
+  /** End of the actual content, so the empty tail can be shaded. */
+  durationUs?: number;
   height?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -36,30 +57,46 @@ export default function TimelineRuler({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, height);
 
-    ctx.fillStyle = "#0e1014";
+    ctx.fillStyle = COLOR.bg;
     ctx.fillRect(0, 0, cssWidth, height);
 
+    // Shade everything past the end of the content, so the ruler says where
+    // the project actually stops rather than running on identically forever.
+    const endX = durationUs * pxPerUs;
+    if (durationUs > 0 && endX < cssWidth) {
+      ctx.fillStyle = COLOR.past;
+      ctx.fillRect(endX, 0, cssWidth - endX, height);
+    }
+
     // Choose a "nice" tick interval.
+    //
+    // `pxPerUs` is px per *microsecond*, so `targetTicksPx / pxPerUs` is
+    // already a duration in µs. The extra `* 1e6` this line used to carry
+    // pushed every result past the end of the step table, so `niceInterval`
+    // clamped to its 60s maximum at every zoom level — the ruler drew one
+    // major tick per minute whatever the slider said, which is why it looked
+    // blank on a 30-second project.
     const targetTicksPx = 90;
-    const intervalUs = niceInterval((targetTicksPx / pxPerUs) * 1e6);
+    const intervalUs = niceInterval(targetTicksPx / pxPerUs);
     const minorIntervalUs = intervalUs / (intervalUs >= 5_000_000 ? 5 : 4);
 
-    ctx.font =
-      "500 10px var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.font = LABEL_FONT;
     ctx.textBaseline = "top";
 
     for (let t = 0; t <= widthUs; t += minorIntervalUs) {
       const x = Math.round(t * pxPerUs) + 0.5;
       const major = t % intervalUs < minorIntervalUs / 2;
-      ctx.strokeStyle = major ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.09)";
+      ctx.strokeStyle = major ? COLOR.major : COLOR.minor;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, major ? height - 9 : height - 5);
       ctx.lineTo(x, height);
       ctx.stroke();
 
-      if (major && x > 18) {
-        ctx.fillStyle = "#7a8494";
+      // The old guard was `x > 18`, which threw away the 0:00 label — the one
+      // tick whose position everybody needs to find first.
+      if (major) {
+        ctx.fillStyle = COLOR.label;
         const sec = t / 1e6;
         const m = Math.floor(sec / 60);
         const s = sec % 60;
@@ -71,12 +108,12 @@ export default function TimelineRuler({
     }
 
     // Baseline hairline so the ruler reads as its own band.
-    ctx.strokeStyle = "rgba(255,255,255,0.055)";
+    ctx.strokeStyle = COLOR.base;
     ctx.beginPath();
     ctx.moveTo(0, height - 0.5);
     ctx.lineTo(cssWidth, height - 0.5);
     ctx.stroke();
-  }, [widthUs, pxPerUs, height]);
+  }, [widthUs, pxPerUs, height, durationUs]);
 
   const seekFromPointer = (clientX: number): void => {
     const rect = canvasRef.current?.getBoundingClientRect();

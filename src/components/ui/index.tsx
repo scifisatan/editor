@@ -1,22 +1,58 @@
 "use client";
 
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { IconSpinner } from "@/components/icons";
-
 /* ============================================================== primitives ==
- * Every control in the editor is composed from these, so spacing, radii, focus
- * rings and disabled states stay identical across panels without repetition.
+ * The editor's composite layer, built on the Coss component library
+ * (https://coss.com/ui) — Base UI primitives styled through Reelcut's own
+ * tokens rather than Coss's neutral defaults. Coss owns behaviour: focus
+ * trapping, portalled positioning, keyboard interaction, ARIA wiring. This
+ * file owns the editor-specific shapes Coss has no opinion about — panel
+ * headers, section labels, colour wells, choice cards.
+ *
+ * Prefer these over raw Coss imports inside the editor so spacing, radii and
+ * focus treatment stay identical across every panel.
  * ========================================================================== */
 
-export function cx(...parts: Array<string | false | null | undefined>): string {
-  return parts.filter(Boolean).join(" ");
-}
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import { Button as CossButton, type ButtonProps as CossButtonProps } from "./button";
+import {
+  Tooltip as TooltipRoot,
+  TooltipPopup,
+  TooltipProvider,
+  TooltipTrigger,
+} from "./tooltip";
+import { Separator } from "./separator";
+import { Kbd } from "./kbd";
+
+export { TooltipProvider, Kbd, Separator };
+export { ToastProvider, toastManager, anchoredToastManager } from "./toast";
+export { Spinner } from "./spinner";
+export { Skeleton } from "./skeleton";
+export { Progress } from "./progress";
+export {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogDescription,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
+} from "./dialog";
+export { Slider, SliderValue } from "./slider";
+
+/** Retained so the ~20 existing `cx(...)` call sites keep working; `cn` also
+ *  resolves Tailwind conflicts, which plain concatenation could not. */
+export const cx = cn;
+export { cn };
 
 /* ------------------------------------------------------------------ tooltip */
 
 /**
- * CSS-only tooltip. Wraps a control and reveals a label on hover/focus — no
- * portal, no timers, no dependency. `side` picks which edge it grows from.
+ * Wraps a control and reveals a label on hover or keyboard focus.
+ *
+ * Base UI portals the popup and positions it against the viewport, so a
+ * tooltip on a control near the timeline's scroll edge is no longer clipped
+ * by an ancestor's `overflow: hidden` the way the old CSS-only version was.
  */
 export function Tooltip({
   label,
@@ -25,34 +61,23 @@ export function Tooltip({
   className,
 }: {
   label: ReactNode;
-  side?: "top" | "bottom" | "right";
+  side?: "top" | "bottom" | "left" | "right";
   children: ReactNode;
   className?: string;
 }) {
-  const pos =
-    side === "top"
-      ? "bottom-full left-1/2 -translate-x-1/2 mb-2"
-      : side === "right"
-        ? "left-full top-1/2 -translate-y-1/2 ml-2"
-        : "top-full left-1/2 -translate-x-1/2 mt-2";
-
+  if (!label) return <>{children}</>;
   return (
-    <span className={cx("relative inline-flex group/tip", className)}>
-      {children}
-      <span
-        role="tooltip"
-        className={cx(
-          "pointer-events-none absolute z-50 whitespace-nowrap rounded-sm border border-line",
-          "bg-surface-3 px-2 py-1 text-2xs font-medium text-ink shadow-e2",
-          "opacity-0 scale-95 transition-all duration-150 ease-out",
-          "group-hover/tip:opacity-100 group-hover/tip:scale-100",
-          "group-focus-within/tip:opacity-100 group-focus-within/tip:scale-100",
-          pos,
-        )}
+    <TooltipRoot>
+      <TooltipTrigger
+        className={cn("inline-flex", className)}
+        render={<span />}
       >
+        {children}
+      </TooltipTrigger>
+      <TooltipPopup side={side} sideOffset={6} className="max-w-64 font-medium">
         {label}
-      </span>
-    </span>
+      </TooltipPopup>
+    </TooltipRoot>
   );
 }
 
@@ -61,77 +86,71 @@ export function Tooltip({
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "brand";
 type Size = "sm" | "md" | "lg";
 
-const VARIANTS: Record<Variant, string> = {
-  primary:
-    "bg-accent text-accent-fg hover:bg-accent-hover active:bg-accent-press shadow-e1",
-  brand:
-    "brand-gradient text-white shadow-e1 hover:brightness-110 active:brightness-95",
-  secondary:
-    "bg-surface-3 text-ink border border-line hover:bg-surface-4 hover:border-line-strong",
-  ghost: "text-ink-muted hover:text-ink hover:bg-white/[0.06]",
-  danger: "text-danger border border-line hover:bg-danger-soft hover:border-danger-line",
+/** Reelcut's role names, mapped onto Coss's variant vocabulary. */
+const VARIANT_MAP: Record<Variant, CossButtonProps["variant"]> = {
+  primary: "default",
+  secondary: "outline",
+  ghost: "ghost",
+  danger: "destructive-outline",
+  brand: "default",
 };
 
-const SIZES: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-2xs gap-1.5 rounded-sm",
-  md: "h-9 px-3.5 text-[13px] gap-2 rounded-md",
-  lg: "h-11 px-4 text-sm gap-2 rounded-lg",
+const SIZE_MAP: Record<Size, CossButtonProps["size"]> = {
+  sm: "sm",
+  md: "default",
+  lg: "lg",
 };
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends Omit<CossButtonProps, "variant" | "size"> {
   variant?: Variant;
   size?: Size;
-  loading?: boolean;
   icon?: ReactNode;
   block?: boolean;
 }
 
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  {
-    variant = "secondary",
-    size = "md",
-    loading = false,
-    icon,
-    block = false,
-    className,
-    children,
-    disabled,
-    ...rest
-  },
-  ref,
-) {
+export function Button({
+  variant = "secondary",
+  size = "md",
+  icon,
+  block = false,
+  className,
+  children,
+  ...rest
+}: ButtonProps) {
   return (
-    <button
-      ref={ref}
-      disabled={disabled || loading}
-      className={cx(
-        "inline-flex items-center justify-center font-medium tracking-[-0.01em]",
-        "transition-[background-color,border-color,color,filter,opacity] duration-150 ease-out",
-        "disabled:opacity-40 disabled:pointer-events-none",
-        VARIANTS[variant],
-        SIZES[size],
+    <CossButton
+      variant={VARIANT_MAP[variant]}
+      size={SIZE_MAP[size]}
+      className={cn(
+        "tracking-[-0.01em]",
+        variant === "brand" && "brand-gradient border-transparent text-white shadow-e1",
         block && "w-full",
         className,
       )}
       {...rest}
     >
-      {loading ? <IconSpinner size={size === "sm" ? 13 : 15} /> : icon}
+      {icon}
       {children}
-    </button>
+    </CossButton>
   );
-});
+}
 
 /* -------------------------------------------------------------- icon button */
 
-export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface IconButtonProps
+  extends Omit<CossButtonProps, "variant" | "size" | "children"> {
   label: string;
   icon: ReactNode;
   variant?: Variant;
   size?: Size;
   active?: boolean;
-  tooltipSide?: "top" | "bottom" | "right";
+  tooltipSide?: "top" | "bottom" | "left" | "right";
 }
 
+/**
+ * Square control whose only content is an icon. The visible label lives in the
+ * tooltip and the accessible name in `aria-label`, so the two can never drift.
+ */
 export function IconButton({
   label,
   icon,
@@ -142,23 +161,32 @@ export function IconButton({
   className,
   ...rest
 }: IconButtonProps) {
-  const box = size === "sm" ? "h-7 w-7 rounded-sm" : size === "lg" ? "h-11 w-11 rounded-lg" : "h-9 w-9 rounded-md";
+  const iconSize =
+    size === "sm" ? "icon-sm" : size === "lg" ? "icon-lg" : ("icon" as const);
+
+  // The button *is* the tooltip trigger rather than sitting inside a wrapper
+  // span, so `aria-describedby` points at the control itself and the hit area
+  // is exactly the button.
   return (
-    <Tooltip label={label} side={tooltipSide}>
-      <button
-        aria-label={label}
-        className={cx(
-          "inline-flex items-center justify-center transition-colors duration-150 ease-out",
-          "disabled:opacity-30 disabled:pointer-events-none",
-          active ? "bg-accent-soft text-accent" : VARIANTS[variant],
-          box,
-          className,
-        )}
-        {...rest}
+    <TooltipRoot>
+      <TooltipTrigger
+        render={
+          <CossButton
+            aria-label={label}
+            aria-pressed={active || undefined}
+            variant={active ? "secondary" : VARIANT_MAP[variant]}
+            size={iconSize}
+            className={cn(active && "text-primary", className)}
+            {...rest}
+          />
+        }
       >
         {icon}
-      </button>
-    </Tooltip>
+      </TooltipTrigger>
+      <TooltipPopup side={tooltipSide} sideOffset={6} className="font-medium">
+        {label}
+      </TooltipPopup>
+    </TooltipRoot>
   );
 }
 
@@ -172,7 +200,9 @@ export interface SegmentOption<T extends string> {
 
 /**
  * Sliding segmented control. The active pill is a real element rather than a
- * background swap so it animates between positions.
+ * background swap so it animates between positions — one of the few places in
+ * the editor where movement earns its keep, because the pill's travel is what
+ * communicates that these options are mutually exclusive.
  */
 export function Segmented<T extends string>({
   options,
@@ -180,22 +210,28 @@ export function Segmented<T extends string>({
   onChange,
   size = "md",
   className,
+  ariaLabel,
 }: {
   options: Array<SegmentOption<T>>;
   value: T;
   onChange: (value: T) => void;
   size?: "sm" | "md";
   className?: string;
+  ariaLabel?: string;
 }) {
-  const index = Math.max(0, options.findIndex((o) => o.value === value));
+  const index = Math.max(
+    0,
+    options.findIndex((o) => o.value === value),
+  );
   const pad = size === "sm" ? "p-0.5" : "p-1";
   const cell = size === "sm" ? "h-6 text-2xs gap-1" : "h-7 text-xs gap-1.5";
 
   return (
     <div
-      role="tablist"
-      className={cx(
-        "relative inline-grid rounded-md border border-line bg-surface-2",
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn(
+        "relative inline-grid rounded-lg border border-line bg-muted",
         pad,
         className,
       )}
@@ -203,7 +239,7 @@ export function Segmented<T extends string>({
     >
       <span
         aria-hidden
-        className="absolute top-1 bottom-1 rounded-sm bg-surface-4 shadow-e1 transition-transform duration-200 ease-out"
+        className="absolute top-1 bottom-1 rounded-md bg-surface-4 shadow-e1 transition-transform duration-(--dur-2) ease-out"
         style={{
           width: `calc((100% - ${size === "sm" ? "4px" : "8px"}) / ${options.length})`,
           left: size === "sm" ? 2 : 4,
@@ -213,13 +249,14 @@ export function Segmented<T extends string>({
       {options.map((o) => (
         <button
           key={o.value}
-          role="tab"
-          aria-selected={o.value === value}
+          type="button"
+          role="radio"
+          aria-checked={o.value === value}
           title={o.title}
           onClick={() => onChange(o.value)}
-          className={cx(
-            "relative z-1 inline-flex items-center justify-center px-2.5 rounded-sm font-medium",
-            "transition-colors duration-150",
+          className={cn(
+            "relative z-1 inline-flex cursor-pointer items-center justify-center rounded-md px-2.5 font-medium",
+            "transition-colors duration-(--dur-1)",
             cell,
             o.value === value ? "text-ink" : "text-ink-muted hover:text-ink",
           )}
@@ -247,13 +284,21 @@ export function ChoiceCard({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
-      aria-pressed={selected}
-      className={cx(
-        "relative rounded-md border px-3 py-2 text-xs font-medium transition-all duration-150 ease-out",
+      role="radio"
+      aria-checked={selected}
+      className={cn(
+        "relative cursor-pointer rounded-lg border px-3 py-2 text-xs font-medium",
+        "transition-colors duration-(--dur-1)",
+        // Selection and focus have to be told apart at a glance. Selection
+        // owns fill plus a full-strength border; focus owns an offset ring and
+        // nothing else — otherwise tabbing onto an unselected card made it look
+        // chosen, which is exactly what the export dialog used to do.
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         selected
-          ? "border-accent-line bg-accent-soft text-ink"
-          : "border-line bg-surface-2 text-ink-muted hover:text-ink hover:border-line-strong",
+          ? "border-primary bg-primary-soft text-ink"
+          : "border-line bg-muted text-ink-muted hover:border-line-strong hover:text-ink",
         className,
       )}
     >
@@ -276,12 +321,12 @@ export function Field({
   className?: string;
 }) {
   return (
-    <label className={cx("block space-y-1.5", className)}>
+    <label className={cn("block space-y-1.5", className)}>
       <span className="flex items-baseline justify-between gap-2">
         <span className="text-2xs font-medium uppercase tracking-[0.07em] text-ink-faint">
           {label}
         </span>
-        {hint && <span className="text-2xs font-mono text-ink-faint">{hint}</span>}
+        {hint && <span className="font-mono text-2xs text-ink-faint">{hint}</span>}
       </span>
       {children}
     </label>
@@ -289,15 +334,15 @@ export function Field({
 }
 
 const CONTROL =
-  "w-full bg-surface-2 border border-line rounded-sm text-ink placeholder:text-ink-faint " +
-  "outline-hidden transition-colors duration-150 hover:border-line-strong " +
-  "focus:border-accent focus:bg-surface-3";
+  "w-full rounded-md border border-input bg-muted text-ink placeholder:text-ink-faint " +
+  "outline-none transition-colors duration-(--dur-1) hover:border-line-strong " +
+  "focus:border-ring focus:bg-surface-3 disabled:opacity-50 disabled:pointer-events-none";
 
 export function TextInput({
   className,
   ...rest
 }: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={cx(CONTROL, "px-2.5 py-1.5 text-xs", className)} {...rest} />;
+  return <input className={cn(CONTROL, "px-2.5 py-1.5 text-xs", className)} {...rest} />;
 }
 
 export function NumberInput({
@@ -307,7 +352,7 @@ export function NumberInput({
   return (
     <input
       type="number"
-      className={cx(CONTROL, "px-2.5 py-1.5 text-xs font-mono tabular-nums", className)}
+      className={cn(CONTROL, "px-2.5 py-1.5 font-mono text-xs tabular-nums", className)}
       {...rest}
     />
   );
@@ -319,7 +364,7 @@ export function TextArea({
 }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={cx(CONTROL, "px-3 py-2 text-xs leading-relaxed resize-none", className)}
+      className={cn(CONTROL, "resize-none px-3 py-2 text-xs leading-relaxed", className)}
       {...rest}
     />
   );
@@ -331,7 +376,7 @@ export function Select({
   ...rest
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cx(CONTROL, "px-2.5 py-1.5 text-xs appearance-none", className)} {...rest}>
+    <select className={cn(CONTROL, "appearance-none px-2.5 py-1.5 text-xs", className)} {...rest}>
       {children}
     </select>
   );
@@ -351,11 +396,11 @@ export function ColorWell({
 }) {
   return (
     <label
-      className="flex items-center gap-2 cursor-pointer rounded-sm border border-line bg-surface-2 px-2 py-1.5 hover:border-line-strong transition-colors"
+      className="flex cursor-pointer items-center gap-2 rounded-md border border-input bg-muted px-2 py-1.5 transition-colors duration-(--dur-1) hover:border-line-strong focus-within:border-ring"
       title={label}
     >
       <span
-        className="h-4 w-4 rounded-[5px] ring-1 ring-inset ring-white/25 shrink-0"
+        className="h-4 w-4 shrink-0 rounded-[5px] ring-1 ring-inset ring-white/25"
         style={{ background: value }}
       />
       <span className="text-2xs font-medium text-ink-muted">{label}</span>
@@ -364,6 +409,7 @@ export function ColorWell({
         value={value.startsWith("#") ? value.slice(0, 7) : "#ffffff"}
         onChange={(e) => onChange(e.target.value)}
         className="sr-only"
+        aria-label={label}
       />
     </label>
   );
@@ -401,7 +447,7 @@ export function SectionLabel({
   trailing?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 mb-2">
+    <div className="mb-2 flex items-center justify-between gap-2">
       <h3 className="text-2xs font-semibold uppercase tracking-[0.09em] text-ink-faint">
         {children}
       </h3>
@@ -411,7 +457,7 @@ export function SectionLabel({
 }
 
 export function Divider({ className }: { className?: string }) {
-  return <div className={cx("h-px bg-line-subtle", className)} />;
+  return <Separator className={cn("bg-line-subtle", className)} />;
 }
 
 /** Inline notice for mock-mode warnings, empty states and errors. */
@@ -420,23 +466,25 @@ export function Notice({
   icon,
   children,
 }: {
-  tone?: "info" | "warn" | "danger";
+  tone?: "info" | "warn" | "danger" | "success";
   icon?: ReactNode;
   children: ReactNode;
 }) {
   const tones = {
-    info: "border-line bg-surface-2 text-ink-muted",
+    info: "border-line bg-muted text-ink-muted",
     warn: "border-warn-line bg-warn-soft text-warn",
     danger: "border-danger-line bg-danger-soft text-danger",
+    success: "border-success/30 bg-success-soft text-success",
   } as const;
   return (
     <div
-      className={cx(
-        "flex gap-2 rounded-md border px-3 py-2.5 text-2xs leading-relaxed",
+      role={tone === "danger" ? "alert" : "status"}
+      className={cn(
+        "flex gap-2 rounded-lg border px-3 py-2.5 text-2xs leading-relaxed",
         tones[tone],
       )}
     >
-      {icon && <span className="shrink-0 mt-px">{icon}</span>}
+      {icon && <span className="mt-px shrink-0">{icon}</span>}
       <span className="min-w-0">{children}</span>
     </div>
   );
@@ -446,16 +494,19 @@ export function EmptyState({
   icon,
   title,
   hint,
+  action,
 }: {
   icon: ReactNode;
   title: string;
   hint?: string;
+  action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-line-subtle px-4 py-7 text-center">
+    <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-line-subtle px-4 py-7 text-center">
       <span className="text-ink-faint opacity-70">{icon}</span>
       <p className="text-2xs font-medium text-ink-muted">{title}</p>
       {hint && <p className="text-2xs text-ink-faint">{hint}</p>}
+      {action && <div className="mt-1">{action}</div>}
     </div>
   );
 }

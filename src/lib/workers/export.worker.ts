@@ -3,7 +3,11 @@
  * WebCodecs and muxes to MP4/WebM via mediabunny. Keeps the UI thread free.
  *
  * Messages in:
- *   { type: "export", project, files: Record<assetId, File>, settings }
+ *   { type: "export", project, files: Record<assetId, File>, settings, audio }
+ *
+ * `audio` is pre-mixed planar PCM produced on the main thread: Web Audio
+ * (OfflineAudioContext / AudioContext / the AudioBuffer constructor) is not
+ * available in Worker scope, so decoding and mixing cannot happen here.
  *   { type: "cancel" }
  * Messages out:
  *   { type: "format", label }
@@ -13,7 +17,8 @@
  */
 import {
   ALL_FORMATS,
-  AudioBufferSource,
+  AudioSample,
+  AudioSampleSource,
   BlobSource,
   BufferTarget,
   Input,
@@ -34,7 +39,7 @@ import { projectDurationUs } from "../editor/timeline/TimelineEngine";
 import { renderProject } from "../render/Compositor";
 import { findExportFormat } from "../media/export/codecStrategy";
 import { SequentialFrameReader } from "../media/SequentialFrameReader";
-import { collectAudioEvents, renderTimelineAudio, chunkAudioBuffer } from "../media/audioMix";
+import { chunkPlanarAudio, type PlanarAudio } from "../media/audioMix";
 
 interface ExportSettings {
   width: number;
@@ -54,14 +59,15 @@ self.onmessage = async (ev: MessageEvent) => {
   if (msg.type !== "export") return;
   cancelled = false;
 
-  const { project, files, settings } = msg as {
+  const { project, files, settings, audio } = msg as {
     project: EditorProject;
     files: Record<string, File>;
     settings: ExportSettings;
+    audio: PlanarAudio | null;
   };
 
   try {
-    await runExport(project, files, settings);
+    await runExport(project, files, settings, audio);
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Unknown export error";
@@ -135,6 +141,7 @@ async function runExport(
   project: EditorProject,
   files: Record<string, File>,
   settings: ExportSettings,
+  audio: PlanarAudio | null,
 ): Promise<void> {
   const durationUs = projectDurationUs(project);
   if (durationUs <= 0) throw new Error("Nothing to export — the timeline is empty.");
@@ -164,26 +171,10 @@ async function runExport(
   }
 
   // --- Audio as a first-class timeline pass ---
-  // Collect clips from BOTH video tracks (embedded audio) and audio tracks,
-  // then decode each referenced asset once. Overlaps and per-clip gain are
-  // mixed via OfflineAudioContext in renderTimelineAudio().
-  const hasAudio = (assetId: string) =>
-    project.mediaAssets.find((a) => a.id === assetId)?.metadata.hasAudio ?? false;
-  const audioEvents = collectAudioEvents(project, hasAudio);
-  const decodedAudio = new Map<string, AudioBuffer>();
-  {
-    const offline = new OfflineAudioContext({ numberOfChannels: 2, length: 1, sampleRate: 48_000 });
-    for (const assetId of [...new Set(audioEvents.map((e) => e.assetId))]) {
-      const file = files[assetId];
-      if (!file) continue;
-      try {
-        decodedAudio.set(assetId, await offline.decodeAudioData(await file.arrayBuffer()));
-      } catch (err) {
-        console.warn("[export] audio decode failed", assetId, err);
-      }
-    }
-  }
-  const timelineHasAudio = decodedAudio.size > 0;
+  // Clips on BOTH video tracks (embedded audio) and audio tracks were already
+  // collected, decoded and mixed — with overlaps and per-clip gain — on the
+  // main thread. What arrives here is finished PCM, ready to encode.
+  const timelineHasAudio = !!audio && audio.length > 0;
 
   // Resolve export format via codec strategy.
   const format = await findExportFormat({
@@ -220,9 +211,11 @@ async function runExport(
     frameRate: settings.fps,
   });
 
-  let audioSource: AudioBufferSource | null = null;
+  // AudioSampleSource rather than AudioBufferSource: the latter takes
+  // `AudioBuffer`, whose constructor does not exist in a worker.
+  let audioSource: AudioSampleSource | null = null;
   if (timelineHasAudio && format.hasAudio) {
-    audioSource = new AudioBufferSource({
+    audioSource = new AudioSampleSource({
       codec: format.audioCodec,
       bitrate: 128_000,
     });
@@ -279,27 +272,36 @@ async function runExport(
     }
   }
 
-  // --- Audio pass: mixed timeline audio (overlaps + gains) ---
-  if (audioSource) {
-    const mixed = await renderTimelineAudio(audioEvents, decodedAudio, durationUs);
-    if (mixed) {
-      let chunkIndex = 0;
-      const totalChunks = Math.ceil(mixed.duration / 0.5);
-      for (const chunk of chunkAudioBuffer(mixed, 0.5)) {
-        if (cancelled) {
-          await safeCancel(output);
-          postCancelled();
-          cleanup(sessions);
-          return;
-        }
-        await audioSource.add(chunk);
-        chunkIndex++;
-        self.postMessage({
-          type: "progress",
-          phase: "audio",
-          ratio: 0.85 + Math.min(0.14, (chunkIndex / totalChunks) * 0.14),
-        });
+  // --- Audio pass: encode the pre-mixed timeline PCM ---
+  if (audioSource && audio) {
+    const chunkSeconds = 0.5;
+    let chunkIndex = 0;
+    const totalChunks = Math.max(
+      1,
+      Math.ceil(audio.length / audio.sampleRate / chunkSeconds),
+    );
+    for (const chunk of chunkPlanarAudio(audio, chunkSeconds)) {
+      if (cancelled) {
+        await safeCancel(output);
+        postCancelled();
+        cleanup(sessions);
+        return;
       }
+      const sample = new AudioSample({
+        data: chunk.data,
+        format: "f32-planar",
+        numberOfChannels: audio.numberOfChannels,
+        sampleRate: audio.sampleRate,
+        timestamp: chunk.timestamp,
+      });
+      await audioSource.add(sample);
+      sample.close();
+      chunkIndex++;
+      self.postMessage({
+        type: "progress",
+        phase: "audio",
+        ratio: 0.85 + Math.min(0.14, (chunkIndex / totalChunks) * 0.14),
+      });
     }
   }
 

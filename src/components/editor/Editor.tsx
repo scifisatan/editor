@@ -1,17 +1,113 @@
 "use client";
 
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import EditorHeader from "./EditorHeader";
 import Sidebar from "./Sidebar";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
+import { TooltipProvider } from "@/components/ui";
 import { IconAlert, IconInfo } from "@/components/icons";
+
+/* ------------------------------------------------------------- split sizing */
+
+/** The preview must never collapse to a sliver, and the timeline must always
+ *  show its ruler plus at least one lane. Both ends are enforced on every
+ *  drag frame and again on window resize. */
+const MIN_TIMELINE = 132;
+const MIN_PREVIEW = 220;
+const DEFAULT_TIMELINE = 300;
+const STORAGE_KEY = "reelcut:timeline-height";
+
+function clampTimeline(height: number, available: number): number {
+  const max = Math.max(MIN_TIMELINE, available - MIN_PREVIEW);
+  return Math.round(Math.min(max, Math.max(MIN_TIMELINE, height)));
+}
+
+/**
+ * Drag-to-resize split between the preview stage and the timeline.
+ *
+ * A video editor's timeline is the primary work surface — how many lanes you
+ * can see at once decides whether multi-track editing is practical. A fixed
+ * height forces one answer on everybody, so this lets the ratio be the user's
+ * decision and remembers it.
+ */
+function useTimelineSplit() {
+  const areaRef = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(DEFAULT_TIMELINE);
+  const [dragging, setDragging] = useState(false);
+
+  // Restore after mount — reading localStorage during render would desync
+  // the server-rendered markup.
+  useEffect(() => {
+    const stored = Number(window.localStorage.getItem(STORAGE_KEY));
+    if (Number.isFinite(stored) && stored > 0) {
+      setHeight(clampTimeline(stored, areaRef.current?.clientHeight ?? window.innerHeight));
+    }
+  }, []);
+
+  // Keep the split legal when the window itself changes size.
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      setHeight((h) => clampTimeline(h, el.clientHeight));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const el = areaRef.current;
+    if (!el) return;
+    e.preventDefault();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    setDragging(true);
+
+    const move = (ev: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      setHeight(clampTimeline(rect.bottom - ev.clientY, rect.height));
+    };
+    const up = () => {
+      setDragging(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setHeight((h) => {
+        window.localStorage.setItem(STORAGE_KEY, String(h));
+        return h;
+      });
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }, []);
+
+  // Keyboard resizing — the handle is a real separator, so arrow keys move it.
+  const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = areaRef.current;
+    if (!el) return;
+    const step = e.shiftKey ? 48 : 12;
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHeight((h) => clampTimeline(h + step, el.clientHeight));
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHeight((h) => clampTimeline(h - step, el.clientHeight));
+    }
+  }, []);
+
+  // Returned as a tuple rather than one object: bundling the ref alongside the
+  // plain values makes every `split.height` read look like a ref access to the
+  // react-hooks lint rule.
+  return [areaRef, { height, dragging, onPointerDown, onKeyDown }] as const;
+}
+
+/* -------------------------------------------------------------------- shell */
 
 export default function Editor() {
   const initialize = useEditorStore((s) => s.initialize);
   const browserSupported = useEditorStore((s) => s.browserSupported);
   const toastMessage = useEditorStore((s) => s.toastMessage);
+  const [splitAreaRef, split] = useTimelineSplit();
 
   useEffect(() => {
     void initialize();
@@ -77,6 +173,17 @@ export default function Editor() {
         case "Home":
           playbackController.seekTo(0);
           break;
+        // Zoom shares the bracket keys with most NLEs.
+        case "-":
+        case "_":
+          e.preventDefault();
+          store.setZoom(store.zoom / 1.4);
+          break;
+        case "=":
+        case "+":
+          e.preventDefault();
+          store.setZoom(store.zoom * 1.4);
+          break;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -84,37 +191,76 @@ export default function Editor() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-bg text-ink select-none">
-      {!browserSupported && (
-        <div className="flex items-center justify-center gap-2 border-b border-warn-line bg-warn-soft px-4 py-2 text-2xs leading-relaxed text-warn">
-          <IconAlert size={14} className="shrink-0" />
-          <span>
-            This browser does not support WebCodecs (VideoDecoder / VideoEncoder).
-            Import, preview and export may be unavailable — please use a recent
-            version of Chrome, Edge or Safari.
-          </span>
+    // A single shared provider means every tooltip in the editor uses one
+    // delay budget: the first costs 400ms, neighbours open instantly while the
+    // group stays "warm". Per-tooltip timers made scanning a toolbar feel slow.
+    <TooltipProvider delay={400} closeDelay={80}>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg text-ink select-none">
+        {!browserSupported && (
+          <div
+            role="alert"
+            className="flex items-center justify-center gap-2 border-b border-warn-line bg-warn-soft px-4 py-2 text-2xs leading-relaxed text-warn"
+          >
+            <IconAlert size={14} className="shrink-0" />
+            <span>
+              This browser does not support WebCodecs (VideoDecoder / VideoEncoder).
+              Import, preview and export may be unavailable — please use a recent
+              version of Chrome, Edge or Safari.
+            </span>
+          </div>
+        )}
+
+        <EditorHeader />
+
+        <div className="flex min-h-0 flex-1">
+          <Sidebar />
+          <main ref={splitAreaRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <VideoPreview />
+
+            {/* Split handle. `separator` with aria-orientation is the role a
+                screen reader announces as a resizable divider. */}
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize timeline"
+              tabIndex={0}
+              onPointerDown={split.onPointerDown}
+              onKeyDown={split.onKeyDown}
+              className={[
+                "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
+                "border-t border-line-subtle bg-surface-1",
+                "transition-colors duration-(--dur-1)",
+                split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
+              ].join(" ")}
+            >
+              {/* Grip: a hint, not chrome — it only resolves on hover. */}
+              <span
+                aria-hidden
+                className={[
+                  "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                  "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
+                  split.dragging && "opacity-100",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              />
+            </div>
+
+            <Timeline height={split.height} />
+          </main>
         </div>
-      )}
 
-      <EditorHeader />
-
-      <div className="flex-1 flex min-h-0">
-        <Sidebar />
-        <main className="flex-1 flex flex-col min-w-0 min-h-0">
-          <VideoPreview />
-          <Timeline />
-        </main>
+        {toastMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-7 left-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-line bg-popover px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
+          >
+            <IconInfo size={15} className="shrink-0 text-primary" />
+            {toastMessage}
+          </div>
+        )}
       </div>
-
-      {toastMessage && (
-        <div
-          role="status"
-          className="fixed bottom-7 left-1/2 z-50 flex items-center gap-2.5 rounded-lg border border-line bg-surface-3 px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
-        >
-          <IconInfo size={15} className="text-accent shrink-0" />
-          {toastMessage}
-        </div>
-      )}
-    </div>
+    </TooltipProvider>
   );
 }

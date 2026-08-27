@@ -3,6 +3,7 @@
  * Provides promise-based export with progress + cancellation.
  */
 import type { EditorProject } from "../../editor/model/types";
+import { prepareTimelineAudio } from "./prepareTimelineAudio";
 
 export interface ExportSettings {
   width: number;
@@ -12,7 +13,7 @@ export interface ExportSettings {
 }
 
 export interface ExportProgress {
-  phase: "video" | "audio" | "finalizing";
+  phase: "preparing" | "video" | "audio" | "finalizing";
   ratio: number; // 0..1
   frameIndex?: number;
   totalFrames?: number;
@@ -43,6 +44,13 @@ export class ExportService {
     onFormat: (label: string) => void,
   ): Promise<ExportResult> {
     this.terminate();
+
+    // Audio is decoded and mixed here, on the main thread, because Web Audio
+    // does not exist in Worker scope. Doing it before the worker starts also
+    // means a failure to decode surfaces before any frames are rendered.
+    onProgress({ phase: "preparing", ratio: 0 });
+    const audio = await prepareTimelineAudio(project, files);
+
     const worker = new Worker(new URL("../../workers/export.worker.ts", import.meta.url), {
       type: "module",
     });
@@ -101,7 +109,12 @@ export class ExportService {
       worker.addEventListener("error", onError);
 
       // postMessage structured-clones; the project is plain JSON-safe data.
-      worker.postMessage({ type: "export", project, files, settings });
+      // The mixed PCM is handed over rather than copied — it is the one large
+      // payload here, and nothing on this side reads it again.
+      worker.postMessage(
+        { type: "export", project, files, settings, audio },
+        audio ? [audio.data.buffer] : [],
+      );
     });
   }
 

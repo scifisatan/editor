@@ -12,9 +12,10 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import {
-  chunkAudioBuffer,
+  chunkPlanarAudio,
   collectAudioEvents,
   renderTimelineAudio,
+  toPlanarAudio,
   type AudioClipEvent,
 } from "@/lib/media/audioMix";
 import type { EditorProject, TimelineTrack } from "@/lib/editor/model/types";
@@ -176,44 +177,62 @@ describe("renderTimelineAudio", () => {
   });
 });
 
-describe("chunkAudioBuffer", () => {
-  it("splits a buffer into sequential chunks covering all samples", () => {
-    // Node has no AudioBuffer constructor — stub it with a data-holding fake.
-    class FakeAudioBuffer {
-      numberOfChannels: number;
-      length: number;
-      sampleRate: number;
-      private channels: Float32Array[];
-      constructor(opts: { numberOfChannels: number; length: number; sampleRate: number }) {
-        this.numberOfChannels = opts.numberOfChannels;
-        this.length = opts.length;
-        this.sampleRate = opts.sampleRate;
-        this.channels = Array.from(
-          { length: opts.numberOfChannels },
-          () => new Float32Array(opts.length),
-        );
-      }
-      getChannelData(c: number) {
-        return this.channels[c];
-      }
-    }
-    vi.stubGlobal("AudioBuffer", FakeAudioBuffer);
-
-    const frames = 48000; // 1s at 48kHz
+describe("toPlanarAudio", () => {
+  it("lays channels out channel-major so the worker can index them", () => {
+    const frames = 4;
     const buffer = {
       numberOfChannels: 2,
       length: frames,
       sampleRate: 48000,
       getChannelData: (c: number) =>
-        Float32Array.from({ length: frames }, (_, i) => c + i / frames),
+        Float32Array.from({ length: frames }, (_, i) => c * 10 + i),
     } as unknown as AudioBuffer;
 
-    const chunks = [...chunkAudioBuffer(buffer, 0.4)];
+    const planar = toPlanarAudio(buffer);
+    expect(planar.length).toBe(frames);
+    expect(planar.numberOfChannels).toBe(2);
+    expect([...planar.data]).toEqual([0, 1, 2, 3, 10, 11, 12, 13]);
+  });
+});
+
+describe("chunkPlanarAudio", () => {
+  const frames = 48000; // 1s at 48kHz
+  const sampleRate = 48000;
+
+  /** Channel c holds values c*1e6 + frameIndex, so any misplacement shows up. */
+  const planar = {
+    sampleRate,
+    numberOfChannels: 2,
+    length: frames,
+    data: Float32Array.from({ length: 2 * frames }, (_, i) => {
+      const c = Math.floor(i / frames);
+      return c * 1e6 + (i % frames);
+    }),
+  };
+
+  it("splits into sequential chunks covering every frame exactly once", () => {
+    const chunks = [...chunkPlanarAudio(planar, 0.4)];
     expect(chunks.length).toBe(3); // 0.4 + 0.4 + 0.2
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    expect(total).toBe(frames);
-    // Chunk content must match the source (no reordering).
-    const first = chunks[0].getChannelData(0)[0];
-    expect(first).toBeCloseTo(0, 5);
+    expect(chunks.reduce((n, c) => n + c.numberOfFrames, 0)).toBe(frames);
+  });
+
+  it("emits monotonic timestamps that line up with frame offsets", () => {
+    const chunks = [...chunkPlanarAudio(planar, 0.4)];
+    expect(chunks.map((c) => c.timestamp)).toEqual([0, 0.4, 0.8]);
+  });
+
+  it("keeps each channel's samples contiguous and in order", () => {
+    const chunks = [...chunkPlanarAudio(planar, 0.4)];
+    const second = chunks[1];
+    const startFrame = 0.4 * sampleRate;
+    // Channel 0 occupies [0, numberOfFrames), channel 1 the next run.
+    expect(second.data[0]).toBeCloseTo(startFrame, 5);
+    expect(second.data[second.numberOfFrames]).toBeCloseTo(1e6 + startFrame, 5);
+  });
+
+  it("does not alias the source buffer — chunks own their samples", () => {
+    const chunks = [...chunkPlanarAudio(planar, 0.4)];
+    chunks[0].data[0] = -999;
+    expect(planar.data[0]).toBe(0);
   });
 });

@@ -38,10 +38,14 @@ export async function findExportFormat(
     audioCodec: "aac" | "opus";
     label: string;
   }> = [
-    { container: "mp4", videoCodec: "avc", audioCodec: "aac", label: "MP4 · H.264 + AAC" },
-    { container: "webm", videoCodec: "vp9", audioCodec: "opus", label: "WebM · VP9 + Opus" },
-    { container: "webm", videoCodec: "vp8", audioCodec: "opus", label: "WebM · VP8 + Opus" },
+    { container: "mp4", videoCodec: "avc", audioCodec: "aac", label: "MP4 · H.264" },
+    { container: "webm", videoCodec: "vp9", audioCodec: "opus", label: "WebM · VP9" },
+    { container: "webm", videoCodec: "vp8", audioCodec: "opus", label: "WebM · VP8" },
   ];
+
+  /** Audio is only named when a track is actually muxed. */
+  const labelFor = (base: string, codec: string | null) =>
+    codec ? `${base} + ${codec === "aac" ? "AAC" : "Opus"}` : base;
 
   for (const c of candidates) {
     const vOk = await canEncodeVideo(c.videoCodec, {
@@ -67,7 +71,7 @@ export async function findExportFormat(
       videoCodec: c.videoCodec,
       audioCodec: (audioCodec as "aac" | "opus") ?? c.audioCodec,
       hasAudio: !!audioCodec,
-      label: c.label,
+      label: labelFor(c.label, audioCodec),
       width: req.width,
       height: req.height,
       fps: req.fps,

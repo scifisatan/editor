@@ -159,7 +159,7 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
           width: gizmo.width,
           height: gizmo.height,
           transform: `rotate(${gizmo.rotation}deg)`,
-          boxShadow: "0 0 0 1.5px var(--accent), 0 0 0 1px rgba(0,0,0,0.6)",
+          boxShadow: "0 0 0 1.5px var(--cobalt), 0 0 0 1px rgba(0,0,0,0.6)",
           borderRadius: 2,
         }}
         onPointerDown={beginMove}

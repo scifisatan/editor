@@ -194,7 +194,7 @@ export default function TimelineTrackRow({
     <div
       className={cx(
         "relative border-b border-line-subtle transition-shadow duration-150",
-        isDropTarget && "z-10 ring-1 ring-inset ring-accent",
+        isDropTarget && "z-10 ring-1 ring-inset ring-primary",
         track.hidden && "opacity-40",
       )}
       style={{ height }}

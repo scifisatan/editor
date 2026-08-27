@@ -87,14 +87,14 @@ export default function CaptionPanel() {
                     className={cx(
                       "group relative block w-full rounded-md border px-3 py-2 text-left transition-colors duration-150",
                       isCurrent
-                        ? "border-accent-line bg-accent-soft"
+                        ? "border-primary-line bg-primary-soft"
                         : "border-transparent bg-surface-2 hover:border-line-strong",
                     )}
                   >
                     <span
                       aria-hidden
                       className={cx(
-                        "absolute left-0 top-2 bottom-2 w-[2px] rounded-r-full bg-accent transition-opacity",
+                        "absolute left-0 top-2 bottom-2 w-[2px] rounded-r-full bg-primary transition-opacity",
                         isCurrent ? "opacity-100" : "opacity-0",
                       )}
                     />

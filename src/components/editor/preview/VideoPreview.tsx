@@ -9,6 +9,7 @@ import TransformGizmo from "./TransformGizmo";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
+  IconFilm,
   IconPause,
   IconPlay,
   IconRestart,
@@ -118,6 +119,7 @@ export default function VideoPreview() {
 
   const togglePlay = useCallback(() => playbackController.toggle(), []);
   const durationUs = projectDurationUs(project);
+  const isEmpty = durationUs <= 0;
 
   return (
     <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-5">
@@ -140,12 +142,30 @@ export default function VideoPreview() {
             ref={canvasRef}
             width={project.canvas.width}
             height={project.canvas.height}
-            onClick={togglePlay}
-            className="block h-full w-full cursor-pointer"
+            onClick={isEmpty ? undefined : togglePlay}
+            className={cx("block h-full w-full", isEmpty ? "cursor-default" : "cursor-pointer")}
           />
 
-          {/* Click-to-play affordance — only while paused. */}
-          {!isPlaying && (
+          {/* The largest surface in the app was a featureless black rectangle
+              on first run. A quiet placeholder gives it a job: say what the
+              frame is and where content comes from. */}
+          {isEmpty && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2.5 px-6 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-line-subtle bg-white/[0.03] text-ink-faint">
+                <IconFilm size={20} />
+              </span>
+              <span className="text-xs font-medium text-ink-muted">
+                Nothing on the timeline yet
+              </span>
+              <span className="max-w-56 text-2xs leading-relaxed text-ink-faint">
+                Import a clip from the Media panel, then add it to the timeline
+                to see it here.
+              </span>
+            </div>
+          )}
+
+          {/* Click-to-play affordance — only while paused and playable. */}
+          {!isPlaying && !isEmpty && (
             <button
               onClick={togglePlay}
               aria-label="Play"
@@ -174,6 +194,7 @@ export default function VideoPreview() {
           icon={<IconRestart size={15} />}
           size="sm"
           tooltipSide="top"
+          disabled={isEmpty}
           onClick={() => playbackController.restart()}
         />
         <IconButton
@@ -181,17 +202,23 @@ export default function VideoPreview() {
           icon={<IconStepBack size={15} />}
           size="sm"
           tooltipSide="top"
+          disabled={isEmpty}
           onClick={() => playbackController.stepFrames(-1)}
         />
 
-        <Tooltip label={isPlaying ? "Pause  Space" : "Play  Space"} side="top">
+        <Tooltip
+          label={isEmpty ? "Add a clip to play" : isPlaying ? "Pause  Space" : "Play  Space"}
+          side="top"
+        >
           <button
             onClick={togglePlay}
+            disabled={isEmpty}
             aria-label={isPlaying ? "Pause" : "Play"}
             className={cx(
-              "mx-0.5 flex h-9 w-9 items-center justify-center rounded-md",
-              "bg-accent text-accent-fg shadow-e1 transition-colors duration-150",
-              "hover:bg-accent-hover active:bg-accent-press",
+              "mx-0.5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg",
+              "bg-primary text-primary-foreground shadow-e1 transition-colors duration-(--dur-1)",
+              "hover:bg-primary-hover active:bg-primary-press",
+              "disabled:pointer-events-none disabled:opacity-40",
               !isPlaying && "pl-0.5",
             )}
           >
@@ -204,6 +231,7 @@ export default function VideoPreview() {
           icon={<IconStepForward size={15} />}
           size="sm"
           tooltipSide="top"
+          disabled={isEmpty}
           onClick={() => playbackController.stepFrames(1)}
         />
 

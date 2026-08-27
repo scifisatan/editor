@@ -4,8 +4,9 @@ import { useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import ExportDialog from "./export/ExportDialog";
 import type { AspectRatioId } from "@/lib/editor/model/types";
+import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { Logo } from "@/components/brand/Logo";
-import { Button, IconButton, Segmented, Tooltip } from "@/components/ui";
+import { Button, IconButton, Segmented, Tooltip, cx } from "@/components/ui";
 import {
   IconExport,
   IconRatioLandscape,
@@ -31,22 +32,36 @@ export default function EditorHeader() {
   const canRedo = useEditorStore((s) => s.future.length > 0);
   const [showExport, setShowExport] = useState(false);
 
+  const durationUs = projectDurationUs(project);
+  const isEmpty = durationUs <= 0;
+
   return (
     <header className="relative z-20 flex h-[52px] shrink-0 items-center gap-3 border-b border-line-subtle bg-surface-1 px-3 edge-light">
       <Logo />
 
-      <div className="mx-1 h-5 w-px bg-line-subtle" />
+      <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
 
+      {/* The old field was a bare transparent input — nothing said it was
+          editable until you happened to hover it. A hairline that resolves on
+          hover keeps the chrome quiet but makes the affordance discoverable. */}
       <input
-        className="w-56 rounded-sm bg-transparent px-2.5 py-1.5 text-[13px] font-medium tracking-[-0.01em] text-ink outline-hidden transition-colors hover:bg-surface-2 focus:bg-surface-2 focus:ring-1 focus:ring-accent-line"
+        className={cx(
+          "w-56 rounded-md border border-transparent bg-transparent px-2.5 py-1.5",
+          "text-[13px] font-medium tracking-[-0.01em] text-ink outline-none",
+          "transition-colors duration-(--dur-1)",
+          "hover:border-line hover:bg-surface-2",
+          "focus:border-ring focus:bg-surface-2",
+        )}
         value={project.name}
         onChange={(e) => renameProject(e.target.value)}
         aria-label="Project name"
+        placeholder="Untitled project"
         spellCheck={false}
       />
 
       <Segmented
         size="sm"
+        ariaLabel="Canvas aspect ratio"
         value={project.aspectRatio}
         onChange={setAspectRatio}
         options={ASPECTS.map((a) => ({
@@ -62,6 +77,14 @@ export default function EditorHeader() {
       />
 
       <div className="flex-1" />
+
+      {/* Project duration — the one number worth carrying at the top level,
+          and the thing the Export button is about to act on. */}
+      {!isEmpty && (
+        <span className="font-mono text-2xs tabular-nums text-ink-faint">
+          {(durationUs / 1e6).toFixed(1)}s
+        </span>
+      )}
 
       <div className="flex items-center gap-0.5">
         <IconButton
@@ -80,21 +103,25 @@ export default function EditorHeader() {
         />
       </div>
 
-      <div className="mx-1 h-5 w-px bg-line-subtle" />
+      <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
 
-      <Tooltip label="Render and download" side="bottom">
+      <Tooltip
+        label={isEmpty ? "Add a clip to the timeline first" : "Render and download"}
+        side="bottom"
+      >
         <Button
           variant="primary"
           size="sm"
           className="px-3"
           icon={<IconExport size={14} />}
+          disabled={isEmpty}
           onClick={() => setShowExport(true)}
         >
           Export
         </Button>
       </Tooltip>
 
-      {showExport && <ExportDialog onClose={() => setShowExport(false)} />}
+      <ExportDialog open={showExport} onOpenChange={setShowExport} />
     </header>
   );
 }

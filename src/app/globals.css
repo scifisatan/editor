@@ -1,15 +1,176 @@
 @import "tailwindcss";
 
+/* Coss components are authored dark-first against a class-based `dark` variant.
+   The editor is dark-only, so `<html class="dark">` pins it — the OS preference
+   must not be able to flip half the component library into its light styles. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* =========================================================================
+   Reelcut design tokens — the single source of truth.
+
+   Layer 1 (:root, below) is the raw palette: cool-charcoal elevation ramp,
+   one cobalt for interaction, hue-separated track identity.
+   Layer 2 (:root, further below) is the Coss/shadcn bridge — it re-expresses
+   that palette under the names Coss components expect, so a component pulled
+   straight from the registry inherits Reelcut's look with no restyling.
+   Layer 3 (@theme) exposes both as Tailwind utilities.
+   ========================================================================= */
+
+:root {
+  /* --- Surfaces — each step is a real elevation, not a random shade. ----- */
+  --bg: #08090c;
+  --bg-sunken: #050609;
+  --surface-1: #0e1014;
+  --surface-2: #14171d;
+  --surface-3: #1b1f27;
+  --surface-4: #232833;
+
+  /* --- Hairlines -------------------------------------------------------- */
+  --line-subtle: rgba(255, 255, 255, 0.055);
+  --line: rgba(255, 255, 255, 0.095);
+  --line-strong: rgba(255, 255, 255, 0.18);
+
+  /* --- Type ------------------------------------------------------------- */
+  --text: #eef1f6;
+  --text-muted: #98a1b1;
+  --text-faint: #5d6675;
+
+  /* --- Cobalt — interaction only, never decoration. --------------------- *
+   * Named for the pigment rather than the role: Coss owns the `accent` role
+   * name for its hover/highlight surface, and one token cannot mean both a
+   * saturated brand blue and a near-invisible hover wash. */
+  --cobalt: #4c6fff;
+  --cobalt-hover: #6684ff;
+  --cobalt-press: #3a59db;
+  --cobalt-fg: #ffffff;
+  --cobalt-soft: rgba(76, 111, 255, 0.14);
+  --cobalt-line: rgba(76, 111, 255, 0.45);
+  --cobalt-glow: rgba(76, 111, 255, 0.35);
+
+  /* --- Brand gradient — logo + AI affordances only. --------------------- */
+  --brand-a: #4c6fff;
+  --brand-b: #a45cff;
+  --brand-c: #ff5c8a;
+
+  /* --- Semantic --------------------------------------------------------- */
+  --danger: #ff5f6b;
+  --danger-soft: rgba(255, 95, 107, 0.12);
+  --danger-line: rgba(255, 95, 107, 0.34);
+  --warn: #ffb020;
+  --warn-soft: rgba(255, 176, 32, 0.1);
+  --warn-line: rgba(255, 176, 32, 0.3);
+  --success: #37d399;
+  --success-soft: rgba(55, 211, 153, 0.14);
+  --info: #58b0ff;
+  --info-soft: rgba(88, 176, 255, 0.13);
+
+  /* --- Track identity — hue-separated, deliberately clear of cobalt. ---- */
+  --track-video: #8ea3c4;
+  --track-audio: #37d399;
+  --track-caption: #a98bff;
+  --track-hook: #ffb020;
+  --track-cta: #ff5c8a;
+  --track-text: #22c7c7;
+
+  /* --- Radii ------------------------------------------------------------ *
+   * Retuned one step tighter than before so Coss's `rounded-lg` control
+   * chrome (h-8/h-9 buttons) reads as a control rather than a pill. */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+
+  /* --- Elevation -------------------------------------------------------- */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 10px 30px -12px rgba(0, 0, 0, 0.75);
+  --shadow-3: 0 28px 70px -16px rgba(0, 0, 0, 0.85);
+
+  /* --- Motion ----------------------------------------------------------- *
+   * Two curves and three durations, and that is the whole vocabulary.
+   * `--dur-1` is for state changes on controls the user hits constantly
+   * (hover, press, selection) — short enough to feel instant. `--dur-2` is
+   * for things that enter or leave. `--dur-3` is the ceiling; nothing in the
+   * editor is allowed to take longer. */
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-1: 110ms;
+  --dur-2: 180ms;
+  --dur-3: 260ms;
+}
+
+/* =========================================================================
+   Coss / shadcn bridge — role names, resolved against the palette above.
+   Nothing here introduces a new colour; every value is a pointer.
+   ========================================================================= */
+:root {
+  --background: var(--bg);
+  --foreground: var(--text);
+
+  --card: var(--surface-1);
+  --card-foreground: var(--text);
+  --popover: var(--surface-3);
+  --popover-foreground: var(--text);
+
+  /* Coss's `primary` is the one saturated call-to-action colour. */
+  --primary: var(--cobalt);
+  --primary-foreground: var(--cobalt-fg);
+
+  --secondary: var(--surface-3);
+  --secondary-foreground: var(--text);
+
+  --muted: var(--surface-2);
+  --muted-foreground: var(--text-muted);
+
+  /* Coss's `accent` is the hover / highlight wash under menu items and
+     ghost buttons — a surface, not a brand colour. */
+  --accent: var(--surface-3);
+  --accent-foreground: var(--text);
+
+  --destructive: var(--danger);
+  --destructive-foreground: var(--danger);
+
+  --success-foreground: var(--success);
+  --warning: var(--warn);
+  --warning-foreground: var(--warn);
+  --info-foreground: var(--info);
+
+  --border: var(--line);
+  --input: rgba(255, 255, 255, 0.13);
+  --ring: var(--cobalt);
+}
 
 /* =========================================================================
    Tailwind v4 theme — the CSS-first replacement for tailwind.config.ts.
-   Every value points at a design token defined in :root below, so the tokens
-   stay the single source of truth and utilities merely expose them.
+   Every value points at a token above, so tokens stay the source of truth
+   and utilities merely expose them.
    ========================================================================= */
 @theme {
+  /* Coss role colours */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Reelcut editor surfaces — the elevation ramp Coss has no name for. */
   --color-bg: var(--bg);
   --color-sunken: var(--bg-sunken);
-
   --color-surface-1: var(--surface-1);
   --color-surface-2: var(--surface-2);
   --color-surface-3: var(--surface-3);
@@ -23,23 +184,22 @@
   --color-ink-muted: var(--text-muted);
   --color-ink-faint: var(--text-faint);
 
-  --color-accent: var(--accent);
-  --color-accent-hover: var(--accent-hover);
-  --color-accent-press: var(--accent-press);
-  --color-accent-fg: var(--accent-fg);
-  --color-accent-soft: var(--accent-soft);
-  --color-accent-line: var(--accent-line);
+  /* Cobalt, under its role name, plus the tinted variants Coss lacks. */
+  --color-primary-hover: var(--cobalt-hover);
+  --color-primary-press: var(--cobalt-press);
+  --color-primary-soft: var(--cobalt-soft);
+  --color-primary-line: var(--cobalt-line);
 
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
   --color-danger-line: var(--danger-line);
-
   --color-warn: var(--warn);
   --color-warn-soft: var(--warn-soft);
   --color-warn-line: var(--warn-line);
-
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
 
   --color-track-video: var(--track-video);
   --color-track-audio: var(--track-audio);
@@ -48,19 +208,14 @@
   --color-track-cta: var(--track-cta);
   --color-track-text: var(--track-text);
 
-  --radius-xs: var(--r-xs);
-  --radius-sm: var(--r-sm);
-  --radius-md: var(--r-md);
-  --radius-lg: var(--r-lg);
-  --radius-xl: var(--r-xl);
-
   --shadow-e1: var(--shadow-1);
   --shadow-e2: var(--shadow-2);
   --shadow-e3: var(--shadow-3);
-  --shadow-glow: 0 0 0 1px var(--accent-line), 0 8px 28px -10px var(--accent-glow);
+  --shadow-glow: 0 0 0 1px var(--cobalt-line), 0 8px 28px -10px var(--cobalt-glow);
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-heading: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 
   --text-2xs: 10px;
   --text-2xs--line-height: 13px;
@@ -68,14 +223,14 @@
   --text-xs2: 11px;
   --text-xs2--line-height: 15px;
 
-  --animate-fade-in: rc-fade-in 160ms var(--ease) both;
-  --animate-pop-in: rc-pop-in 180ms var(--ease-out) both;
-  --animate-rise: rc-rise 220ms var(--ease-out) both;
+  --animate-fade-in: rc-fade-in var(--dur-2) var(--ease) both;
+  --animate-pop-in: rc-pop-in var(--dur-2) var(--ease-out) both;
+  --animate-rise: rc-rise var(--dur-3) var(--ease-out) both;
   --animate-spin: rc-spin 700ms linear infinite;
   --animate-breathe: rc-breathe 1.6s var(--ease) infinite;
 }
 
-/* `:root` below defines a design token also named --ease-out, and unlayered
+/* `:root` defines a design token also named --ease-out, and unlayered
    declarations outrank @layer theme — so the `ease-out` utility would silently
    inherit the springy token instead of Tailwind's curve. Declaring it inline
    emits the literal value into the utility and leaves the token untouched. */
@@ -95,80 +250,6 @@
   }
 }
 
-/* =========================================================================
-   Reelcut design tokens
-   Neutral cool-charcoal surfaces, one cobalt accent reserved for interaction,
-   and a hue-separated palette for timeline track identity.
-   ========================================================================= */
-
-:root {
-  /* Surfaces — each step is a real elevation, not a random shade. */
-  --bg: #08090c;
-  --bg-sunken: #050609;
-  --surface-1: #0e1014;
-  --surface-2: #14171d;
-  --surface-3: #1b1f27;
-  --surface-4: #232833;
-
-  /* Hairlines */
-  --line-subtle: rgba(255, 255, 255, 0.055);
-  --line: rgba(255, 255, 255, 0.095);
-  --line-strong: rgba(255, 255, 255, 0.18);
-
-  /* Type */
-  --text: #eef1f6;
-  --text-muted: #98a1b1;
-  --text-faint: #5d6675;
-
-  /* Accent — cobalt. Interaction only, never decoration. */
-  --accent: #4c6fff;
-  --accent-hover: #6684ff;
-  --accent-press: #3a59db;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(76, 111, 255, 0.14);
-  --accent-line: rgba(76, 111, 255, 0.45);
-  --accent-glow: rgba(76, 111, 255, 0.35);
-
-  /* Brand gradient — logo + AI affordances */
-  --brand-a: #4c6fff;
-  --brand-b: #a45cff;
-  --brand-c: #ff5c8a;
-
-  /* Semantic */
-  --danger: #ff5f6b;
-  --danger-soft: rgba(255, 95, 107, 0.12);
-  --danger-line: rgba(255, 95, 107, 0.34);
-  --warn: #ffb020;
-  --warn-soft: rgba(255, 176, 32, 0.1);
-  --warn-line: rgba(255, 176, 32, 0.3);
-  --success: #37d399;
-  --success-soft: rgba(55, 211, 153, 0.14);
-
-  /* Track identity — hue-separated, deliberately clear of the accent. */
-  --track-video: #8ea3c4;
-  --track-audio: #37d399;
-  --track-caption: #a98bff;
-  --track-hook: #ffb020;
-  --track-cta: #ff5c8a;
-  --track-text: #22c7c7;
-
-  /* Radii */
-  --r-xs: 6px;
-  --r-sm: 8px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  --r-xl: 18px;
-
-  /* Elevation */
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-2: 0 10px 30px -12px rgba(0, 0, 0, 0.75);
-  --shadow-3: 0 28px 70px -16px rgba(0, 0, 0, 0.85);
-
-  /* Motion */
-  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-}
-
 html,
 body {
   height: 100%;
@@ -179,7 +260,7 @@ body {
 }
 
 ::selection {
-  background: var(--accent-soft);
+  background: var(--cobalt-soft);
   color: var(--text);
 }
 
@@ -189,9 +270,9 @@ body {
   outline: none;
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
-  border-radius: var(--r-xs);
+  border-radius: var(--radius-xs);
 }
 
 /* --- Scrollbars --------------------------------------------------------- */
@@ -243,13 +324,13 @@ input[type="range"]::-webkit-slider-thumb {
   background: var(--text);
   border: none;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-  transition: transform 120ms var(--ease);
+  transition: transform var(--dur-1) var(--ease);
 }
 input[type="range"]:hover::-webkit-slider-thumb {
   transform: scale(1.15);
 }
 input[type="range"]:active::-webkit-slider-thumb {
-  background: var(--accent);
+  background: var(--cobalt);
   transform: scale(1.15);
 }
 input[type="range"]::-moz-range-track {
@@ -306,6 +387,50 @@ input[type="range"]:disabled {
 /* Hairline highlight along the top edge of raised chrome. */
 .edge-light {
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.045);
+}
+
+/* Coss ships its popup elevation as `shadow-lg/5` — a 5%-black shadow tuned
+   for light backgrounds. Over the editor's near-black surfaces that shadow is
+   effectively invisible, so menus and popovers read as flat patches with only
+   a hairline to separate them from the page. Give every floating surface the
+   real elevation ramp instead; the hairline border stays as the near edge. */
+[data-slot="popover-popup"],
+[data-slot="menu-popup"],
+[data-slot="menu-sub-popup"],
+[data-slot="select-popup"],
+[data-slot="tooltip-popup"],
+[data-slot="preview-card-popup"] {
+  box-shadow: var(--shadow-2);
+}
+
+[data-slot="dialog-popup"],
+[data-slot="alert-dialog-popup"] {
+  box-shadow: var(--shadow-3);
+}
+
+/* Base UI tags a popup opened by click with `data-instant`, and Coss's classes
+   turn the transition off for those (`data-instant:transition-none`). With no
+   transition there is no `transitionend`, so Base UI never clears
+   `data-starting-style` — and the `data-starting-style:opacity-0` utility then
+   pins the popup at zero opacity for as long as it is open. The popover is
+   fully laid out, focusable and hit-testable, just invisible.
+   `data-instant` means "appear with no entrance animation", so make it do
+   exactly that instead of leaving it mid-entrance forever. */
+[data-instant][data-starting-style],
+[data-instant][data-ending-style] {
+  opacity: 1;
+  scale: 1;
+}
+
+/* Checkerboard behind transparent media, so alpha reads as alpha. */
+.alpha-grid {
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
 }
 
 /* --- Motion ------------------------------------------------------------- */

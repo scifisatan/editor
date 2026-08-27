@@ -13,8 +13,8 @@ import {
  * clip chrome all read from here so a track's colour and height can never
  * drift between them.
  *
- * Hues are deliberately clear of the cobalt accent: the accent means
- * "interactive", track colour means "what kind of content this is".
+ * Hues are deliberately clear of cobalt: cobalt means "interactive",
+ * track colour means "what kind of content this is".
  */
 export interface TrackTheme {
   label: string;
