@@ -94,6 +94,13 @@ describe("addClipToTrack (multi-lane)", () => {
     addClipToTrack(proj, "video", { startUs: 0, durationUs: US, assetId: "a" });
     expect(proj.tracks.filter((t) => t.type === "video")).toHaveLength(1);
   });
+
+  it("places a newly added clip after an occupied portion of its lane", () => {
+    const proj = project([track("video", "v1")]);
+    addClipToTrackById(proj, "v1", { id: "first", startUs: 0, durationUs: 2 * US, assetId: "a" });
+    addClipToTrackById(proj, "v1", { id: "second", startUs: US, durationUs: US, assetId: "b" });
+    expect(proj.tracks[0].clips.find((clip) => clip.id === "second")!.startUs).toBe(2 * US);
+  });
 });
 
 describe("moveClipToTrack / canPlaceClipOnTrack", () => {
@@ -104,6 +111,16 @@ describe("moveClipToTrack / canPlaceClipOnTrack", () => {
     expect(proj.tracks.find((t) => t.id === "v1")!.clips).toHaveLength(0);
     const moved = proj.tracks.find((t) => t.id === "v2")!.clips[0];
     expect(moved.startUs).toBe(2 * US);
+  });
+
+  it("does not overlap clips already on the destination lane", () => {
+    const proj = project([track("video", "v1"), track("video", "v2")]);
+    addClipToTrackById(proj, "v1", { id: "clip1", startUs: 0, durationUs: US, assetId: "a" });
+    addClipToTrackById(proj, "v2", { id: "blocker", startUs: 2 * US, durationUs: 2 * US, assetId: "b" });
+
+    expect(moveClipToTrack(proj, "clip1", "v2", 2.5 * US)).toBe(true);
+    const moved = proj.tracks.find((track) => track.id === "v2")!.clips.find((clip) => clip.id === "clip1")!;
+    expect(moved.startUs).toBe(4 * US);
   });
 
   it("keeps audio on audio lanes and captions on caption lanes", () => {

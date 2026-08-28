@@ -34,6 +34,69 @@ export function findFreeStartUs(
   return cursor;
 }
 
+/** True when a clip can occupy the interval without sharing time with another
+ * clip on the same lane. Touching edges is allowed: [0, 1s) and [1s, 2s)
+ * are consecutive clips, not an overlap. */
+export function hasRoomOnTrack(
+  clips: TimelineClip[],
+  startUs: number,
+  durationUs: number,
+  excludingClipId?: string,
+): boolean {
+  const endUs = startUs + durationUs;
+  return !clips.some(
+    (clip) =>
+      clip.id !== excludingClipId &&
+      clip.startUs < endUs &&
+      clip.startUs + clip.durationUs > startUs,
+  );
+}
+
+/**
+ * Finds the closest valid position for an existing clip on its lane.
+ *
+ * Unlike `findFreeStartUs`, which deliberately places new media at or after
+ * its requested point, this is used for drag moves: a clip dragged into a
+ * neighbour stops at the closest exposed edge instead of stacking on it.
+ */
+export function findClosestFreeStartUs(
+  clips: TimelineClip[],
+  preferredUs: number,
+  durationUs: number,
+  excludingClipId?: string,
+): number {
+  const desiredUs = Math.max(0, Math.round(preferredUs));
+  if (hasRoomOnTrack(clips, desiredUs, durationUs, excludingClipId)) {
+    return desiredUs;
+  }
+
+  // Any boundary of an existing clip is the only place the closest valid
+  // interval can begin. Filter the candidates so a busy adjacent lane cannot
+  // accidentally turn a move into another overlap.
+  const candidates = [0];
+  for (const clip of clips) {
+    if (clip.id === excludingClipId) continue;
+    candidates.push(
+      Math.max(0, clip.startUs - durationUs),
+      clip.startUs + clip.durationUs,
+    );
+  }
+  const valid = candidates.filter((startUs) =>
+    hasRoomOnTrack(clips, startUs, durationUs, excludingClipId),
+  );
+  if (valid.length === 0) return desiredUs; // Defensive: malformed lane.
+
+  return valid.reduce((best, candidate) => {
+    const distance = Math.abs(candidate - desiredUs);
+    const bestDistance = Math.abs(best - desiredUs);
+    // Prefer the later edge on a tie, matching the left-to-right timeline
+    // flow and the behaviour of new-clip insertion.
+    return distance < bestDistance || (distance === bestDistance && candidate > best)
+      ? candidate
+      : best;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Predicates (H3): validate BEFORE executing so failed operations never
 // reach execute() — the old execute-then-undo rollback destroyed the redo
@@ -60,7 +123,12 @@ export function canMergeCaptions(project: EditorProject, clipAId: string, clipBI
 export function moveClip(project: EditorProject, clipId: string, newStartUs: number): void {
   const found = findClip(project, clipId);
   if (!found) return;
-  found.clip.startUs = Math.max(0, Math.round(newStartUs));
+  found.clip.startUs = findClosestFreeStartUs(
+    found.track.clips,
+    newStartUs,
+    found.clip.durationUs,
+    found.clip.id,
+  );
 }
 
 export function trimClip(
@@ -71,6 +139,7 @@ export function trimClip(
   const found = findClip(project, clipId);
   if (!found) return;
   const clip = found.clip;
+  const track = found.track;
   const oldStartUs = clip.startUs;
   const hasSource = clip.sourceStartUs !== undefined && clip.sourceDurationUs !== undefined;
 
@@ -78,6 +147,13 @@ export function trimClip(
     // Trimming the head: shift start and consume from source.
     let delta = Math.round(opts.newStartUs) - clip.startUs;
     delta = clamp(delta, -clip.startUs, clip.durationUs - MIN_CLIP_DURATION_US);
+    // A head trim may extend the clip to the left. Stop it at the end of the
+    // preceding clip so a trim cannot create an overlap on this track.
+    const previousEndUs = track.clips.reduce((latestEndUs, other) => {
+      if (other.id === clip.id || other.startUs >= oldStartUs) return latestEndUs;
+      return Math.max(latestEndUs, other.startUs + other.durationUs);
+    }, 0);
+    delta = Math.max(delta, previousEndUs - clip.startUs);
     if (hasSource) {
       const srcDelta = clamp(delta, -clip.sourceStartUs!, clip.sourceDurationUs! - MIN_CLIP_DURATION_US);
       clip.sourceStartUs = Math.max(0, clip.sourceStartUs! + srcDelta);
@@ -88,7 +164,16 @@ export function trimClip(
   }
 
   if (opts.newDurationUs !== undefined) {
-    const dur = Math.max(MIN_CLIP_DURATION_US, Math.round(opts.newDurationUs));
+    let dur = Math.max(MIN_CLIP_DURATION_US, Math.round(opts.newDurationUs));
+    // A tail trim may extend the clip to the right. Its duration is bounded
+    // by the next clip's start, preserving the one-clip-at-a-time lane rule.
+    const nextStartUs = track.clips.reduce((earliestStartUs, other) => {
+      if (other.id === clip.id || other.startUs <= clip.startUs) return earliestStartUs;
+      return Math.min(earliestStartUs, other.startUs);
+    }, Number.POSITIVE_INFINITY);
+    if (Number.isFinite(nextStartUs)) {
+      dur = Math.min(dur, Math.max(MIN_CLIP_DURATION_US, nextStartUs - clip.startUs));
+    }
     if (hasSource && clip.sourceDurationUs !== undefined) {
       // Can't extend beyond the source media we know about.
       clip.durationUs = Math.min(dur, clip.sourceDurationUs);
@@ -241,6 +326,7 @@ export function addClipToTrackById(
   const track = project.tracks.find((t) => t.id === trackId);
   if (!track) throw new Error(`No track ${trackId}`);
   const full: TimelineClip = { id: clip.id ?? uid("clip-"), ...clip };
+  full.startUs = findFreeStartUs(track.clips, full.startUs, full.durationUs);
   track.clips.push(full);
   return full.id;
 }
@@ -328,7 +414,19 @@ export function moveClipToTrack(
   if (!canPlaceClipOnTrack(found.clip, found.track.type, target.type)) return false;
 
   found.track.clips.splice(found.track.clips.indexOf(found.clip), 1);
-  if (newStartUs !== undefined) found.clip.startUs = Math.max(0, Math.round(newStartUs));
+  if (newStartUs !== undefined) {
+    found.clip.startUs = findClosestFreeStartUs(
+      target.clips,
+      newStartUs,
+      found.clip.durationUs,
+    );
+  } else {
+    found.clip.startUs = findClosestFreeStartUs(
+      target.clips,
+      found.clip.startUs,
+      found.clip.durationUs,
+    );
+  }
   target.clips.push(found.clip);
   return true;
 }

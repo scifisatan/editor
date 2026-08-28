@@ -64,6 +64,16 @@ export type ActivePanel = "media" | "captions" | "hooks" | "cta" | "settings";
 /** How vertical space is split between preview and timeline. */
 export type LayoutMode = "flexible" | "preview" | "timeline";
 
+/** A non-persistent visual stand-in for a clip being dragged across tracks. */
+export interface TimelineDragPreview {
+  clipId: string;
+  sourceTrackId: string;
+  targetTrackId: string;
+  startUs: number;
+  durationUs: number;
+  label: string;
+}
+
 export interface EditorUIState {
   /** Primary selection — drives the inspector panels. */
   selectedClipId: string | null;
@@ -79,6 +89,8 @@ export interface EditorUIState {
   layoutMode: LayoutMode;
   /** Transient cross-lane drag feedback — never persisted. */
   dropTargetTrackId: string | null;
+  /** Ghost clip rendered on a compatible destination lane during a drag. */
+  timelineDragPreview: TimelineDragPreview | null;
   /** Whether clip drags latch onto neighbouring edges and the playhead. */
   snapEnabled: boolean;
   /** Timeline position of the snap currently holding a drag, for the
@@ -184,6 +196,7 @@ export interface EditorStore extends EditorUIState {
   /** Cross-lane clip move (drag a clip onto another track row). */
   moveClipToTrack(clipId: string, targetTrackId: string, newStartUs?: number): void;
   setDropTargetTrack(trackId: string | null): void;
+  setTimelineDragPreview(preview: TimelineDragPreview | null): void;
   toggleSnapping(): void;
   setActiveSnap(us: number | null): void;
   toggleLoop(): void;
@@ -296,6 +309,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   filmstrips: {},
   waveforms: {},
   dropTargetTrackId: null,
+  timelineDragPreview: null,
    snapEnabled: true,
    activeSnapUs: null,
    clipboard: null,
@@ -504,7 +518,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           }
           return;
         }
-        const placed = appendAssetClip(draft, asset, "video", {}, playheadUs);
+        // Videos always join the base video lane. Extra video lanes are
+        // deliberate compositing layers, so only an explicit drag should put
+        // footage on one of them.
+        const placed = appendAssetClip(draft, asset, "video", {}, playheadUs, "first");
         newClipId = placed.id;
         placedStartUs = placed.startUs;
       },
@@ -898,6 +915,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setDropTargetTrack(trackId) {
     if (get().dropTargetTrackId !== trackId) set({ dropTargetTrackId: trackId });
+  },
+
+  setTimelineDragPreview(preview) {
+    const current = get().timelineDragPreview;
+    if (
+      current?.clipId === preview?.clipId &&
+      current?.sourceTrackId === preview?.sourceTrackId &&
+      current?.targetTrackId === preview?.targetTrackId &&
+      current?.startUs === preview?.startUs &&
+      current?.durationUs === preview?.durationUs &&
+      current?.label === preview?.label
+    ) return;
+    set({ timelineDragPreview: preview });
   },
 
   toggleSnapping() {
@@ -1334,7 +1364,7 @@ function defaultOverlay(
   };
 }
 
-/** Adds an asset clip to the last track of `trackType`, preferring the
+/** Adds an asset clip to the requested track of `trackType`, preferring the
  *  playhead position when it fits without overlapping (next free gap
  *  otherwise). `overrides` lets callers special-case stills. Returns the
  *  placed clip. */
@@ -1344,13 +1374,17 @@ function appendAssetClip(
   trackType: "video" | "audio",
   overrides: { durationUs?: number; sourceStartUs?: number; transform?: TimelineClip["transform"] },
   preferredUs = 0,
+  trackPreference: "first" | "last" = "last",
 ): TimelineClip {
   const durationUs = overrides.durationUs ?? asset.metadata.durationUs;
-  const existing = draft.tracks
-    .filter((t) => t.type === trackType)
-    .flatMap((t) => t.clips);
-  const startUs = findFreeStartUs(existing, preferredUs, durationUs);
-  const id = addClipToTrack(draft, trackType, {
+  const matchingTracks = draft.tracks.filter((t) => t.type === trackType);
+  const track =
+    (trackPreference === "first" ? matchingTracks[0] : matchingTracks.at(-1)) ??
+    opAddTrack(draft, trackType);
+  // Placement only considers the destination lane. Clips on an overlay lane
+  // must not force footage on the main lane to skip ahead in time.
+  const startUs = findFreeStartUs(track.clips, preferredUs, durationUs);
+  const id = addClipToTrackById(draft, track.id, {
     startUs,
     durationUs,
     sourceStartUs: overrides.sourceStartUs ?? 0,
@@ -1361,10 +1395,7 @@ function appendAssetClip(
     transform: overrides.transform,
   });
   // Recover the placed clip for the caller (it lives on the target track).
-  for (const t of draft.tracks) {
-    if (t.type !== trackType) continue;
-    const clip = t.clips.find((c) => c.id === id);
-    if (clip) return clip;
-  }
+  const clip = track.clips.find((candidate) => candidate.id === id);
+  if (clip) return clip;
   throw new Error("appendAssetClip: placed clip not found");
 }

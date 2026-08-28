@@ -7,7 +7,10 @@ import type {
   TimelineTrack,
   TimelineTransition,
 } from "@/lib/editor/model/types";
-import { canPlaceClipOnTrack } from "@/lib/editor/timeline/TimelineOperations";
+import {
+  canPlaceClipOnTrack,
+  findClosestFreeStartUs,
+} from "@/lib/editor/timeline/TimelineOperations";
 import {
   collectSnapPoints,
   resolveClipSnap,
@@ -39,6 +42,7 @@ interface DragState {
 export default function TimelineTrackRow({
   track,
   pxPerUs,
+  widthUs,
   selectedClipIds,
   onSelectClip,
   onToggleSelectClip,
@@ -61,7 +65,12 @@ export default function TimelineTrackRow({
   const height = TRACK_HEIGHTS[track.type];
   const theme = TRACK_THEME[track.type];
   const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
+  const timelineDragPreview = useEditorStore((s) => s.timelineDragPreview);
   const isDropTarget = dropTargetTrackId === track.id;
+  const ghostPreview =
+    timelineDragPreview?.targetTrackId === track.id
+      ? timelineDragPreview
+      : null;
 
   // Junctions between adjacent clips on video lanes host transition objects.
   // Sorted by start; each neighbouring pair (a → b) may carry a transition.
@@ -103,6 +112,13 @@ export default function TimelineTrackRow({
       excludeClipIds: [clip.id],
     });
     const thresholdUs = snapThresholdUs(pxPerUs);
+    const dragLabel =
+      clip.caption?.text ??
+      clip.overlay?.text ??
+      (clip.assetId
+        ? store.project.mediaAssets.find((asset) => asset.id === clip.assetId)?.name
+        : undefined) ??
+      "Clip";
     /** Alt is the standard momentary snap bypass — held, the drag is free. */
     let bypass = e.altKey;
     const snappingOn = () => useEditorStore.getState().snapEnabled && !bypass;
@@ -158,6 +174,27 @@ export default function TimelineTrackRow({
           useEditorStore.getState().setDropTargetTrack(nextHover);
           cur.hoverTrackId = nextHover;
         }
+        // Keep the drag preview truthful: clips stop at a neighbour's edge
+        // instead of appearing to stack and then jumping only on drop.
+        const destinationTrack = compatible ? hoverTrack! : track;
+        nextStart = findClosestFreeStartUs(
+          destinationTrack.clips,
+          nextStart,
+          nextDur,
+          destinationTrack.id === track.id ? clip.id : undefined,
+        );
+        useEditorStore.getState().setTimelineDragPreview(
+          nextHover
+            ? {
+                clipId: clip.id,
+                sourceTrackId: track.id,
+                targetTrackId: nextHover,
+                startUs: nextStart,
+                durationUs: nextDur,
+                label: dragLabel,
+              }
+            : null,
+        );
       } else if (mode === "trim-start") {
         const minDur = Math.min(cur.origDurationUs - 100_000, cur.origStartUs + cur.origDurationUs);
         let newStart = Math.max(0, Math.min(minDur, cur.origStartUs + deltaUs));
@@ -196,6 +233,7 @@ export default function TimelineTrackRow({
       setDrag(null);
       const store = useEditorStore.getState();
       store.setDropTargetTrack(null);
+      store.setTimelineDragPreview(null);
       store.setActiveSnap(null);
       if (!cur) return;
       if (cur.mode === "move") {
@@ -230,7 +268,12 @@ export default function TimelineTrackRow({
         isDropTarget && "z-10 ring-1 ring-inset ring-primary",
         track.hidden && "opacity-40",
       )}
-      style={{ height }}
+      // Clips are absolutely positioned, so they do not give this flex item
+      // any intrinsic width. Without an explicit lane width the clips remain
+      // visible outside a zero-width row, but empty timeline space belongs to
+      // the wrapper instead of this row. That made it impossible to detect a
+      // cross-layer hover or drop a library asset beside another clip.
+      style={{ height, width: widthUs * pxPerUs, flexShrink: 0 }}
       data-track-type={track.type}
       data-track-id={track.id}
       onPointerDown={(e) => {
@@ -282,7 +325,11 @@ export default function TimelineTrackRow({
       {track.clips.map((clip) => {
         const isDraggingThis =
           drag !== null && drag.clipId === clip.id;
-        const startUs = isDraggingThis ? drag!.previewStartUs : clip.startUs;
+        // During a cross-track drag, leave the source clip where it is and
+        // render its translucent stand-in in the destination row instead.
+        const startUs = isDraggingThis && !drag!.hoverTrackId
+          ? drag!.previewStartUs
+          : clip.startUs;
         const durUs = isDraggingThis ? drag!.previewDurationUs : clip.durationUs;
 
         const left = startUs * pxPerUs;
@@ -406,6 +453,29 @@ export default function TimelineTrackRow({
           </div>
         );
       })}
+
+      {ghostPreview && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute top-[3px] bottom-[3px] z-20 overflow-hidden rounded-[5px] border border-dashed transition-[left,width] duration-75 ease-out"
+          style={{
+            left: ghostPreview.startUs * pxPerUs,
+            width: Math.max(6, ghostPreview.durationUs * pxPerUs),
+            background: theme.fill,
+            borderColor: theme.color,
+            boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${theme.color} 38%, transparent), 0 4px 12px -6px ${theme.color}`,
+            opacity: 0.48,
+          }}
+        >
+          <span
+            className="absolute inset-x-0 top-0 h-[2px]"
+            style={{ background: theme.color }}
+          />
+          <span className="absolute inset-x-1.5 bottom-[3px] truncate text-[10px] font-medium leading-tight text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
+            {ghostPreview.label}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

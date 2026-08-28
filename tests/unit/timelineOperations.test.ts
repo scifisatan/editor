@@ -156,6 +156,29 @@ describe("trimClip", () => {
     trimClip(proj, "v1", { newStartUs: -5 * US, newDurationUs: 4 * US });
     expect(proj.tracks[0].clips[0].startUs).toBeGreaterThanOrEqual(0);
   });
+
+  it("stops head and tail trims at neighbouring clips", () => {
+    const laneClip = (id: string, startUs: number, durationUs: number) => ({
+      id,
+      startUs,
+      durationUs,
+      assetId: "asset-1",
+    });
+    const proj = project([
+      track("video", "t1", [
+        laneClip("before", 0, 2 * US),
+        laneClip("target", 3 * US, 2 * US),
+        laneClip("after", 6 * US, 2 * US),
+      ]),
+    ]);
+
+    trimClip(proj, "target", { newStartUs: 1 * US });
+    expect(proj.tracks[0].clips.find((clip) => clip.id === "target")!.startUs).toBe(2 * US);
+
+    trimClip(proj, "target", { newDurationUs: 10 * US });
+    const target = proj.tracks[0].clips.find((clip) => clip.id === "target")!;
+    expect(target.startUs + target.durationUs).toBe(6 * US);
+  });
 });
 
 describe("moveClip", () => {
@@ -166,6 +189,20 @@ describe("moveClip", () => {
 
     moveClip(proj, "v1", -3 * US);
     expect(proj.tracks[0].clips[0].startUs).toBe(0);
+  });
+
+  it("stops a move at the nearest free edge instead of overlapping", () => {
+    const proj = project([
+      track("video", "t1", [
+        videoClip("left", 0, 2 * US),
+        videoClip("target", 3 * US, US),
+        videoClip("right", 5 * US, 2 * US),
+      ]),
+    ]);
+    moveClip(proj, "target", 5.5 * US);
+    // The desired position is inside "right". The closest valid edge is
+    // after it, at 7s (rather than stacking the clips at 5.5s).
+    expect(proj.tracks[0].clips.find((clip) => clip.id === "target")!.startUs).toBe(7 * US);
   });
 });
 

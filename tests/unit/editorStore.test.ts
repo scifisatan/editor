@@ -240,6 +240,33 @@ describe("audio asset routing", () => {
     expect(videoClips.some((c) => c.assetId === "vid-1")).toBe(true);
     expect(audioClips).toHaveLength(0);
   });
+
+  it("adds VIDEO assets to the main video layer when overlay layers exist", () => {
+    const project = currentProject();
+    useEditorStore.getState().replaceProject({
+      ...project,
+      mediaAssets: [
+        {
+          id: "vid-main",
+          name: "main.mp4",
+          type: "video",
+          mimeType: "video/mp4",
+          sizeBytes: 1,
+          metadata: { durationUs: 2_000_000, hasAudio: true },
+        },
+      ],
+      tracks: [
+        ...project.tracks,
+        { id: "trk-video-overlay", type: "video", name: "Video 2", clips: [] },
+      ],
+    });
+
+    useEditorStore.getState().addAssetToTimeline("vid-main");
+
+    const videoTracks = currentProject().tracks.filter((track) => track.type === "video");
+    expect(videoTracks[0].clips.some((clip) => clip.assetId === "vid-main")).toBe(true);
+    expect(videoTracks[1].clips.some((clip) => clip.assetId === "vid-main")).toBe(false);
+  });
 });
 
 describe("aspect ratio switching", () => {
