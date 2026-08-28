@@ -13,6 +13,27 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * First start at/after `preferredUs` where a clip of `durationUs` fits on a
+ * lane holding `clips` without overlapping anything. Used by asset insertion
+ * so "add at the playhead" degrades to "next free gap" and finally to
+ * "append at the end" instead of silently stacking clips.
+ */
+export function findFreeStartUs(
+  clips: TimelineClip[],
+  preferredUs: number,
+  durationUs: number,
+): number {
+  const sorted = [...clips].sort((a, b) => a.startUs - b.startUs);
+  let cursor = Math.max(0, Math.round(preferredUs));
+  for (const c of sorted) {
+    if (cursor + durationUs <= c.startUs) break; // free gap before this clip
+    const end = c.startUs + c.durationUs;
+    if (end > cursor) cursor = end; // overlaps the cursor — push past it
+  }
+  return cursor;
+}
+
 // ---------------------------------------------------------------------------
 // Predicates (H3): validate BEFORE executing so failed operations never
 // reach execute() — the old execute-then-undo rollback destroyed the redo

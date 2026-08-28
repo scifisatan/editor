@@ -36,6 +36,60 @@ export interface ClipTransform {
   opacity: number; // 0..1
 }
 
+/**
+ * Per-clip color/blur adjustments. Rendered by the compositor as a CSS
+ * filter string (GPU-accelerated in Chromium, works on OffscreenCanvas in
+ * the export worker). Omitted/neutral fields are skipped so the common
+ * "no filters" case costs nothing.
+ */
+export interface ClipFilters {
+  /** Multiplier, 1 = neutral (0..2). */
+  brightness?: number;
+  /** Multiplier, 1 = neutral (0..2). */
+  contrast?: number;
+  /** Multiplier, 1 = neutral (0..2). */
+  saturation?: number;
+  /** Blur radius as a fraction of canvas height (0..0.1) — resolution-independent. */
+  blurPx?: number;
+  /** Hue rotation in degrees (-180..180). */
+  hueRotateDeg?: number;
+  /** Desaturation amount (0..1). */
+  grayscale?: number;
+  /** Sepia amount (0..1). */
+  sepia?: number;
+}
+
+/** All-neutral filters — the baseline presets blend from at low intensity. */
+export const DEFAULT_FILTERS_NEUTRAL: ClipFilters = {
+  brightness: 1,
+  contrast: 1,
+  saturation: 1,
+  blurPx: 0,
+  hueRotateDeg: 0,
+  grayscale: 0,
+  sepia: 0,
+};
+
+export type TransitionType =
+  | "crossfade"
+  | "fade-black"
+  | "slide-left"
+  | "wipe";
+
+/**
+ * A transition is an object that sits BETWEEN two adjacent clips on a track:
+ * it blends the END of the outgoing clip (`afterClipId`, which keeps playing
+ * through the window) with the START of the clip that follows it.
+ */
+export interface TimelineTransition {
+  id: string;
+  type: TransitionType;
+  /** Total blend window in µs, measured from the incoming clip's start. */
+  durationUs: number;
+  /** The clip BEFORE the junction on its track. */
+  afterClipId: string;
+}
+
 export const DEFAULT_TRANSFORM: ClipTransform = {
   x: 0,
   y: 0,
@@ -135,6 +189,12 @@ export interface TimelineClip {
 
   transform?: ClipTransform;
 
+  /** Camera-style filter preset applied to this clip's frames (registry in
+   *  render/filterPresets.ts). Absent = no filter. */
+  filterId?: string;
+  /** Preset strength 0..1 (1 = full preset look). */
+  filterIntensity?: number;
+
   caption?: CaptionClipPayload;
   overlay?: TextOverlayData;
 }
@@ -151,6 +211,10 @@ export interface TimelineTrack {
   hidden?: boolean;
   /** Locked tracks reject clip drag/trim interactions in the UI. */
   locked?: boolean;
+
+  /** Transitions sitting between adjacent clips on this lane. Render-time
+   *  tolerant: a transition whose clips no longer exist is ignored. */
+  transitions?: TimelineTransition[];
 }
 
 export interface MediaAssetMetadata {

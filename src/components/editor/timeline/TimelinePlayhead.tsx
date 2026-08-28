@@ -56,6 +56,8 @@ export default function TimelinePlayhead({
         onPointerDown={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          // Scrub semantics: pause during the drag, resume on release.
+          playbackController.beginScrub();
           const startX = e.clientX;
           const lastUs = useEditorStore.getState().playheadUs;
           const onMove = (ev: PointerEvent) => {
@@ -65,6 +67,7 @@ export default function TimelinePlayhead({
           const onUp = () => {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
+            playbackController.endScrub();
           };
           window.addEventListener("pointermove", onMove);
           window.addEventListener("pointerup", onUp);

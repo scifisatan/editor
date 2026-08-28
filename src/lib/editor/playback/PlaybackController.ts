@@ -13,10 +13,12 @@ export interface PlaybackHost {
   setIsPlaying(playing: boolean): void;
   /** Called on explicit seeks (scrub, frame-step) — used to re-sync audio. */
   onSeek?(us: number): void;
-  /** AudioContext hardware clock (µs) while running; null = no audio clock. */
-  getAudioClockUs?(): number | null;
-  /** Project frame rate, for frame stepping. */
-  getFps?(): number;
+   /** AudioContext hardware clock (µs) while running; null = no audio clock. */
+   getAudioClockUs?(): number | null;
+   /** Project frame rate, for frame stepping. */
+   getFps?(): number;
+   /** Whether playback should loop back to 0 at the end of the timeline. */
+   getLoop?(): boolean;
 }
 
 export class PlaybackController {
@@ -31,6 +33,41 @@ export class PlaybackController {
 
   private anchorPlayheadUs = 0;
   private anchorAudioUs: number | null = null;
+  private loop = false;
+  /** Set when beginScrub() paused an ongoing playback; endScrub() resumes. */
+  private scrubResume = false;
+
+  /** Loop playback: at end of timeline, wrap to 0 instead of stopping. */
+  setLoop(loop: boolean): void {
+    this.loop = loop;
+  }
+
+  get loops(): boolean {
+    return this.loop;
+  }
+
+  /**
+   * Marks the start of a scrub gesture (ruler drag, playhead handle, …).
+   * If playback is running it pauses and remembers to resume on endScrub(),
+   * so dragging never fights the rAF loop for the playhead position.
+   */
+  beginScrub(): void {
+    if (this.playing) {
+      this.scrubResume = true;
+      // Internal stop — public pause() would cancel the resume flag below.
+      this.stop();
+    }
+  }
+
+  /** Ends a scrub gesture; resumes playback if beginScrub() paused it. */
+  endScrub(): void {
+    if (this.scrubResume && !this.playing) {
+      this.scrubResume = false;
+      this.play();
+    } else {
+      this.scrubResume = false;
+    }
+  }
 
   play(): void {
     if (this.playing) return;
@@ -64,6 +101,16 @@ export class PlaybackController {
       }
       const duration = this.host.getDurationUs();
       if (next >= duration) {
+        if (this.loop && duration > 0) {
+          // Wrap to the start and keep the audio clock anchored so the next
+          // lap stays in sync rather than drifting from stale anchors.
+          this.host.setPlayheadUs(0);
+          this.anchorPlayheadUs = 0;
+          const wrapAudioNow = this.host.getAudioClockUs?.() ?? null;
+          if (wrapAudioNow !== null) this.anchorAudioUs = wrapAudioNow;
+          this.rafId = requestAnimationFrame(tick);
+          return;
+        }
         this.host.setPlayheadUs(duration);
         this.pause();
         return;
@@ -76,6 +123,13 @@ export class PlaybackController {
   }
 
   pause(): void {
+    // An explicit pause always cancels a pending scrub-resume: the user
+    // pressed Space mid-scrub, so releasing the pointer must not restart.
+    this.scrubResume = false;
+    this.stop();
+  }
+
+  private stop(): void {
     this.playing = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);

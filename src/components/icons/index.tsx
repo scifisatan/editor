@@ -93,6 +93,15 @@ export const IconStepForward = (p: IconProps) => (
   </SolidSvg>
 );
 
+export const IconLoop = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M17.2 3.8 20.4 7l-3.2 3.2" />
+    <path d="M20.4 7H8.2A4.2 4.2 0 0 0 4 11.2v1" />
+    <path d="M6.8 20.2 3.6 17l3.2-3.2" />
+    <path d="M3.6 17h12.2A4.2 4.2 0 0 0 20 12.8v-1" />
+  </Svg>
+);
+
 /* ------------------------------------------------------------------ history */
 
 export const IconUndo = (p: IconProps) => (

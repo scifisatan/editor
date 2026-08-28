@@ -5,6 +5,7 @@ import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import TimelineRuler from "./TimelineRuler";
 import TimelineTrackRow from "./TimelineTrackRow";
 import TimelinePlayhead from "./TimelinePlayhead";
+import FilterBar from "./FilterBar";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import {
   GUTTER_WIDTH,
@@ -318,6 +319,10 @@ export default function Timeline({ height }: { height: number }) {
           </PopoverPopup>
         </Popover>
       </div>
+
+      {/* Filter presets for the selected media clip — camera-app style,
+          resident in the timeline rather than a floating inspector. */}
+      <FilterBar />
 
       {/* Gutter + lanes — ONE scroll container for both axes.
        *

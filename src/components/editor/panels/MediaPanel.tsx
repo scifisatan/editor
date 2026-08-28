@@ -256,7 +256,15 @@ function AssetRow({
     <div className="group/asset relative">
       <button
         onClick={onAdd}
+        draggable
+        onDragStart={(e) => {
+          // Native DnD bridge to the timeline rows: the carried payload is
+          // the asset id; the receiving track row resolves the drop time.
+          e.dataTransfer.setData("text/x-asset-id", asset.id);
+          e.dataTransfer.effectAllowed = "copy";
+        }}
         aria-label={`Add ${asset.name} to timeline`}
+        title="Click to add at the playhead, or drag onto a timeline lane"
         className={cx(
           "flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-transparent p-1.5 pr-9 text-left",
           "transition-colors duration-(--dur-1)",

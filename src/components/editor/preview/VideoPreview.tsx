@@ -5,11 +5,13 @@ import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { EditorProject } from "@/lib/editor/model/types";
 import { MediaEngine } from "@/lib/media/MediaEngine";
 import { renderProject } from "@/lib/render/Compositor";
+import { hitTestMediaClipAtPoint } from "@/lib/render/previewGeometry";
 import TransformGizmo from "./TransformGizmo";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
   IconFilm,
+  IconLoop,
   IconPause,
   IconPlay,
   IconRestart,
@@ -23,6 +25,12 @@ import {
  *
  * Rendering is driven by a direct store subscription (not React state) so
  * 30–60fps playback never re-renders the component tree.
+ *
+ * The stage is also a direct-manipulation surface: a click on an asset
+ * selects it (shift/cmd-click extends the selection), a click on empty
+ * stage toggles play/pause. Playback itself lives on the transport buttons,
+ * Space/K, and the timeline — the old hover play overlay is gone because it
+ * fought the selection affordance.
  */
 export default function VideoPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -31,6 +39,10 @@ export default function VideoPreview() {
   const project = useEditorStore((s) => s.project);
   const playhead = useEditorStore((s) => s.playheadUs);
   const isPlaying = useEditorStore((s) => s.isPlaying);
+  const loopPlayback = useEditorStore((s) => s.loopPlayback);
+  const toggleLoop = useEditorStore((s) => s.toggleLoop);
+  const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
+  const toggleClipSelection = useEditorStore((s) => s.toggleClipSelection);
 
   // Measure the available area and size the stage to fit inside it.
   //
@@ -121,6 +133,53 @@ export default function VideoPreview() {
   const durationUs = projectDurationUs(project);
   const isEmpty = durationUs <= 0;
 
+  // --- Click-to-select on the stage ---------------------------------------
+  //
+  // Detected manually (pointerdown → pointerup under a 4px travel threshold)
+  // rather than via `click`: the gizmo's drag handlers stop propagation on
+  // pointerdown, so a gizmo drag that ends over the stage can never be
+  // mistaken for a stage click (which would toggle play/pause).
+  const downPos = useRef<{ x: number; y: number } | null>(null);
+
+  const handleStagePointerDown = useCallback((e: React.PointerEvent) => {
+    downPos.current = { x: e.clientX, y: e.clientY };
+  }, []);
+
+  const handleStagePointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      const down = downPos.current;
+      downPos.current = null;
+      if (!down) return; // gesture started on the gizmo — not a stage click
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return; // drag
+      if (isEmpty) return;
+
+      // While playing, any stage click pauses — the universal video gesture.
+      if (isPlaying) {
+        playbackController.pause();
+        return;
+      }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const stageSize = { width: rect.width, height: rect.height };
+      const hit = hitTestMediaClipAtPoint(
+        useEditorStore.getState().project,
+        useEditorStore.getState().playheadUs,
+        stageSize,
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+      );
+      if (hit) {
+        if (e.shiftKey || e.metaKey || e.ctrlKey) toggleClipSelection(hit);
+        else setSelectedClip(hit);
+      } else {
+        playbackController.toggle();
+      }
+    },
+    [isEmpty, isPlaying, setSelectedClip, toggleClipSelection],
+  );
+
   return (
     <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-5">
       {/* Stage */}
@@ -137,13 +196,14 @@ export default function VideoPreview() {
                 // flashing at the wrong size.
                 { width: 0, height: 0, opacity: 0 }
           }
+          onPointerDown={handleStagePointerDown}
+          onPointerUp={handleStagePointerUp}
         >
           <canvas
             ref={canvasRef}
             width={project.canvas.width}
             height={project.canvas.height}
-            onClick={isEmpty ? undefined : togglePlay}
-            className={cx("block h-full w-full", isEmpty ? "cursor-default" : "cursor-pointer")}
+            className="block h-full w-full"
           />
 
           {/* The largest surface in the app was a featureless black rectangle
@@ -162,19 +222,6 @@ export default function VideoPreview() {
                 to see it here.
               </span>
             </div>
-          )}
-
-          {/* Click-to-play affordance — only while paused and playable. */}
-          {!isPlaying && !isEmpty && (
-            <button
-              onClick={togglePlay}
-              aria-label="Play"
-              className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/stage:opacity-100"
-            >
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/55 pl-0.5 text-white backdrop-blur-xs ring-1 ring-white/20">
-                <IconPlay size={22} />
-              </span>
-            </button>
           )}
 
           {/* Resolution badge */}
@@ -233,6 +280,16 @@ export default function VideoPreview() {
           tooltipSide="top"
           disabled={isEmpty}
           onClick={() => playbackController.stepFrames(1)}
+        />
+
+        <IconButton
+          label={loopPlayback ? "Loop on" : "Loop off"}
+          icon={<IconLoop size={15} />}
+          size="sm"
+          tooltipSide="top"
+          active={loopPlayback}
+          disabled={isEmpty}
+          onClick={toggleLoop}
         />
 
         <div className="mx-1.5 h-5 w-px bg-line-subtle" />

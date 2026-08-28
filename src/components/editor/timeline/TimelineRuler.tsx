@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { playbackController } from "@/lib/stores/editorStore";
 import { RULER_HEIGHT } from "./trackTheme";
 
 /**
@@ -129,11 +130,15 @@ export default function TimelineRuler({
       className="block cursor-ew-resize touch-none"
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
+        // Scrub semantics: pause an ongoing playback for the gesture and
+        // resume on release, so the drag never fights the rAF loop.
+        playbackController.beginScrub();
         seekFromPointer(e.clientX);
         const onMove = (ev: PointerEvent) => seekFromPointer(ev.clientX);
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          playbackController.endScrub();
         };
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);

@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
-import type { TimelineClip as ClipModel, TimelineTrack } from "@/lib/editor/model/types";
+import type {
+  TimelineClip as ClipModel,
+  TimelineTrack,
+  TimelineTransition,
+} from "@/lib/editor/model/types";
 import { canPlaceClipOnTrack } from "@/lib/editor/timeline/TimelineOperations";
 import {
   collectSnapPoints,
@@ -11,6 +15,7 @@ import {
   snapThresholdUs,
 } from "@/lib/editor/timeline/TimelineSnapping";
 import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
+import ClipTransitionControl from "./ClipTransitionControl";
 import { cx } from "@/components/ui";
 import { IconVolumeMute, IconLock } from "@/components/icons";
 
@@ -57,6 +62,28 @@ export default function TimelineTrackRow({
   const theme = TRACK_THEME[track.type];
   const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
   const isDropTarget = dropTargetTrackId === track.id;
+
+  // Junctions between adjacent clips on video lanes host transition objects.
+  // Sorted by start; each neighbouring pair (a → b) may carry a transition.
+  const junctions = useMemo(() => {
+    if (track.type !== "video") return [];
+    const sorted = [...track.clips].sort((a, b) => a.startUs - b.startUs);
+    const out: Array<{
+      outgoing: ClipModel;
+      incoming: ClipModel;
+      transition: TimelineTransition | undefined;
+    }> = [];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      out.push({
+        outgoing: sorted[i],
+        incoming: sorted[i + 1],
+        transition: track.transitions?.find(
+          (t) => t.afterClipId === sorted[i].id,
+        ),
+      });
+    }
+    return out;
+  }, [track]);
 
   const beginDrag = (
     e: React.PointerEvent,
@@ -199,14 +226,38 @@ export default function TimelineTrackRow({
   return (
     <div
       className={cx(
-        "relative border-b border-line-subtle transition-shadow duration-150",
+        "group/row relative border-b border-line-subtle transition-shadow duration-150",
         isDropTarget && "z-10 ring-1 ring-inset ring-primary",
         track.hidden && "opacity-40",
       )}
       style={{ height }}
       data-track-type={track.type}
       data-track-id={track.id}
-      onPointerDown={() => onSelectClip(null)}
+      onPointerDown={(e) => {
+        // Clicking empty lane space is the standard NLE seek gesture: move
+        // the playhead AND clear the selection. Clip/handle pointerdowns
+        // stop propagation, so this only fires on the bare lane.
+        onSelectClip(null);
+        const rect = e.currentTarget.getBoundingClientRect();
+        const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
+        playbackController.seekTo(us);
+      }}
+      onDragOver={(e) => {
+        // Accept asset drags from the Media panel (video/image lanes only —
+        // audio assets are rejected in the store action with a toast).
+        if (track.type === "video" && !track.locked && e.dataTransfer.types.includes("text/x-asset-id")) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDrop={(e) => {
+        const assetId = e.dataTransfer.getData("text/x-asset-id");
+        if (!assetId || track.type !== "video" || track.locked) return;
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
+        useEditorStore.getState().dropAssetToTrack(assetId, track.id, us);
+      }}
     >
       {/* Lane bed — a faint stripe so empty tracks still read as targets. */}
       <div
@@ -214,6 +265,18 @@ export default function TimelineTrackRow({
         className="pointer-events-none absolute inset-x-0 inset-y-[3px] rounded-[3px]"
         style={{ background: "rgba(255,255,255,0.014)" }}
       />
+
+      {/* Transitions — objects sitting BETWEEN adjacent clips. */}
+      {junctions.map(({ outgoing, incoming, transition }) => (
+        <ClipTransitionControl
+          key={`junction-${outgoing.id}`}
+          track={track}
+          outgoing={outgoing}
+          incoming={incoming}
+          transition={transition}
+          pxPerUs={pxPerUs}
+        />
+      ))}
 
       {/* Clips */}
       {track.clips.map((clip) => {

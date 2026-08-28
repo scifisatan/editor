@@ -21,6 +21,7 @@ import type {
   TextOverlayData,
   TextStyle,
   TimelineClip,
+  TimelineTransition,
 } from "../editor/model/types";
 import { DEFAULT_TRANSFORM } from "../editor/model/types";
 import { createEmptyProject, makeCanvas, uid, DEFAULT_IMAGE_DURATION_US } from "../editor/model/defaults";
@@ -36,6 +37,7 @@ import {
   canMergeCaptions,
   canSplitAt,
   deleteClip as opDeleteClip,
+  findFreeStartUs,
   mergeCaptionClips as opMergeCaptions,
   moveClip as opMoveClip,
   moveClipToTrack as opMoveClipToTrack,
@@ -82,6 +84,8 @@ export interface EditorUIState {
   /** Timeline position of the snap currently holding a drag, for the
    *  indicator line. Transient — set during a drag, cleared on drop. */
   activeSnapUs: number | null;
+  /** Loop playback: wrap to 0 at the end of the timeline instead of stopping. */
+  loopPlayback: boolean;
 }
 
 export interface EditorStore extends EditorUIState {
@@ -126,7 +130,12 @@ export interface EditorStore extends EditorUIState {
 
   // --- media ---
   importFiles(files: FileList | File[]): Promise<MediaAsset[]>;
+  /** Adds an asset to the timeline: at the playhead when it fits without
+   *  overlapping, otherwise the next free gap / end of the lane. */
   addAssetToTimeline(assetId: string): void;
+  /** Drops an asset onto a specific track row at a timeline position
+   *  (drag-and-drop from the Media panel). */
+  dropAssetToTrack(assetId: string, trackId: string, startUs: number): void;
   removeAsset(assetId: string): void;
   filmstrips: Record<string, string[]>;
   waveforms: Record<string, Float32Array>;
@@ -144,6 +153,26 @@ export interface EditorStore extends EditorUIState {
   setClipGain(clipId: string, gain: number): void;
   /** Spatial transform (position/scale/rotation) for visual asset clips. */
   updateClipTransform(clipId: string, patch: Partial<ClipTransform>): void;
+  /**
+   * Group transform: applies each patch to its clip as ONE undoable command
+   * (preview multi-select drag). Entries for missing clips are skipped.
+   */
+  updateClipTransformsBatch(
+    entries: Array<{ clipId: string; patch: Partial<ClipTransform> }>,
+  ): void;
+  /** Camera-style filter preset for a media clip (registry in
+   *  render/filterPresets.ts); intensity 0..1 scales the look. */
+  setClipFilterPreset(clipId: string, presetId: string, intensity?: number): void;
+  /** Adjust the strength of the clip's current filter preset. */
+  setClipFilterIntensity(clipId: string, intensity: number): void;
+  /** Create or update the transition sitting after `afterClipId` on a track. */
+  upsertTransition(
+    trackId: string,
+    afterClipId: string,
+    patch: Partial<Pick<TimelineTransition, "type" | "durationUs">>,
+  ): void;
+  /** Remove the junction transition with the given id. */
+  removeTransition(trackId: string, transitionId: string): void;
 
   // --- track management (multi-layer timeline) ---
   addTimelineTrack(type: EditorProject["tracks"][number]["type"]): void;
@@ -157,6 +186,7 @@ export interface EditorStore extends EditorUIState {
   setDropTargetTrack(trackId: string | null): void;
   toggleSnapping(): void;
   setActiveSnap(us: number | null): void;
+  toggleLoop(): void;
 
   // --- clipboard ---
   /** Last copied/cut selection. Lives in memory only — the system clipboard
@@ -215,11 +245,12 @@ export const playbackController = new PlaybackController({
     const { project, isPlaying } = useEditorStore.getState();
     if (isPlaying) void previewAudio.sync(project, us);
   },
-  // C2: the AudioContext hardware clock is the playback time source —
-  // rAF delta accumulation drifts under load and desyncs preview audio.
-  getAudioClockUs: () => previewAudio.nowUs(),
-  getFps: () => useEditorStore.getState().project.canvas.fps,
-});
+   // C2: the AudioContext hardware clock is the playback time source —
+   // rAF delta accumulation drifts under load and desyncs preview audio.
+   getAudioClockUs: () => previewAudio.nowUs(),
+   getFps: () => useEditorStore.getState().project.canvas.fps,
+   getLoop: () => useEditorStore.getState().loopPlayback,
+ });
 
 // ---------------------------------------------------------------------------
 // Autosave
@@ -265,9 +296,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   filmstrips: {},
   waveforms: {},
   dropTargetTrackId: null,
-  snapEnabled: true,
-  activeSnapUs: null,
-  clipboard: null,
+   snapEnabled: true,
+   activeSnapUs: null,
+   clipboard: null,
+   loopPlayback: false,
 
   async initialize() {
     try {
@@ -427,14 +459,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   addAssetToTimeline(assetId) {
-    const { project } = get();
+    const { project, playheadUs } = get();
     const asset = project.mediaAssets.find((a) => a.id === assetId);
     if (!asset) return;
+    const prevDurationUs = projectDurationUs(project);
+    let newClipId: string | null = null;
+    let placedStartUs = 0;
+
     get().execute({
       label: "Add clip",
       apply(draft) {
         if (asset.type === "audio") {
-          appendAssetClip(draft, asset, "audio", {});
+          const placed = appendAssetClip(draft, asset, "audio", {}, playheadUs);
+          newClipId = placed.id;
+          placedStartUs = placed.startUs;
           return;
         }
         if (asset.type === "image") {
@@ -446,26 +484,95 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
               draft.mediaAssets.find((a) => a.id === c.assetId)?.type === "video"));
           if (hasMainVideo) {
             const overlay = opAddTrack(draft, "video");
-            addClipToTrackById(draft, overlay.id, {
+            newClipId = addClipToTrackById(draft, overlay.id, {
               startUs: 0,
               durationUs: asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US,
               sourceStartUs: 0,
               assetId: asset.id,
               transform: { x: 0, y: 0.22, scaleX: 0.5, scaleY: 0.5, rotation: 0, opacity: 1 },
             });
+            placedStartUs = 0;
           } else {
-            appendAssetClip(draft, asset, "video", {
+            const placed = appendAssetClip(draft, asset, "video", {
               durationUs: asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US,
               // Stills have no intrinsic length: omit sourceDurationUs so
               // trim-end can extend them arbitrarily.
               sourceStartUs: 0,
-            });
+            }, playheadUs);
+            newClipId = placed.id;
+            placedStartUs = placed.startUs;
           }
           return;
         }
-        appendAssetClip(draft, asset, "video", {});
+        const placed = appendAssetClip(draft, asset, "video", {}, playheadUs);
+        newClipId = placed.id;
+        placedStartUs = placed.startUs;
       },
     });
+
+    // Selecting (and, for end-appends, seeking to) the new clip is what
+    // makes "add" visibly land: without it a clip appended past the viewport
+    // looks like the click did nothing.
+    if (newClipId) {
+      set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
+    }
+    if (placedStartUs >= prevDurationUs && placedStartUs > playheadUs) {
+      playbackController.seekTo(placedStartUs);
+    }
+  },
+
+  dropAssetToTrack(assetId, trackId, startUs) {
+    const { project } = get();
+    const asset = project.mediaAssets.find((a) => a.id === assetId);
+    const track = project.tracks.find((t) => t.id === trackId);
+    if (!asset || !track) return;
+
+    // Lane compatibility mirrors canPlaceClipOnTrack for fresh assets.
+    const wantsAudioLane = asset.type === "audio";
+    if (wantsAudioLane && track.type !== "audio") {
+      get().showToast("Audio goes on an audio lane.");
+      return;
+    }
+    if (!wantsAudioLane && track.type !== "video") {
+      get().showToast("Video and images go on a video layer.");
+      return;
+    }
+
+    const durationUs =
+      asset.metadata.durationUs || (asset.type === "image" ? DEFAULT_IMAGE_DURATION_US : 0);
+    if (durationUs <= 0) return;
+
+    // Never stack on what's already there — nudge to the next free gap.
+    const placedStartUs = findFreeStartUs(track.clips, startUs, durationUs);
+    const hasMainVideo =
+      asset.type === "image" &&
+      track.clips.some((c) => c.assetId &&
+        project.mediaAssets.find((a) => a.id === c.assetId)?.type === "video");
+
+    let newClipId: string | null = null;
+    get().execute({
+      label: "Add clip",
+      apply(draft) {
+        const t = draft.tracks.find((tr) => tr.id === trackId);
+        if (!t) return;
+        newClipId = addClipToTrackById(draft, trackId, {
+          startUs: placedStartUs,
+          durationUs,
+          sourceStartUs: 0,
+          // Stills have no intrinsic length: omit sourceDurationUs so
+          // trim-end can extend them arbitrarily.
+          sourceDurationUs: asset.type === "image" ? undefined : asset.metadata.durationUs,
+          assetId: asset.id,
+          transform:
+            asset.type === "image" && hasMainVideo
+              ? { x: 0, y: 0.22, scaleX: 0.5, scaleY: 0.5, rotation: 0, opacity: 1 }
+              : undefined,
+        });
+      },
+    });
+    if (newClipId) {
+      set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
+    }
   },
 
   removeAsset(assetId) {
@@ -626,6 +733,94 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
   },
 
+  updateClipTransformsBatch(entries) {
+    if (entries.length === 0) return;
+    get().execute({
+      label: entries.length > 1 ? `Transform ${entries.length} clips` : "Transform clip",
+      // One coalesce key across the whole group: a multi-select drag must
+      // undo as a single gesture, not one entry per clip.
+      coalesceKey: "transform-group",
+      apply(draft) {
+        for (const { clipId, patch } of entries) {
+          const found = findClip(draft, clipId);
+          if (!found) continue;
+          found.clip.transform = {
+            ...DEFAULT_TRANSFORM,
+            ...found.clip.transform,
+            ...patch,
+          };
+        }
+      },
+    });
+  },
+
+  setClipFilterPreset(clipId, presetId, intensity) {
+    get().execute({
+      label: presetId === "none" ? "Remove filter" : "Apply filter",
+      coalesceKey: `filter:${clipId}`,
+      apply(draft) {
+        const found = findClip(draft, clipId);
+        if (!found) return;
+        if (presetId === "none") {
+          delete found.clip.filterId;
+          delete found.clip.filterIntensity;
+        } else {
+          found.clip.filterId = presetId;
+          if (intensity !== undefined) {
+            found.clip.filterIntensity = Math.min(1, Math.max(0, intensity));
+          }
+        }
+      },
+    });
+  },
+
+  setClipFilterIntensity(clipId, intensity) {
+    get().execute({
+      label: "Adjust filter strength",
+      coalesceKey: `filter-intensity:${clipId}`,
+      apply(draft) {
+        const found = findClip(draft, clipId);
+        if (!found) return;
+        found.clip.filterIntensity = Math.min(1, Math.max(0, intensity));
+      },
+    });
+  },
+
+  upsertTransition(trackId, afterClipId, patch) {
+    get().execute({
+      label: "Set transition",
+      coalesceKey: `transition:${trackId}:${afterClipId}`,
+      apply(draft) {
+        const t = draft.tracks.find((tr) => tr.id === trackId);
+        if (!t) return;
+        if (!t.transitions) t.transitions = [];
+        const current = t.transitions.find((tr) => tr.afterClipId === afterClipId);
+        if (current) {
+          Object.assign(current, patch);
+        } else {
+          t.transitions.push({
+            id: uid("trans-"),
+            afterClipId,
+            type: "crossfade",
+            durationUs: 500_000,
+            ...patch,
+          });
+        }
+      },
+    });
+  },
+
+  removeTransition(trackId, transitionId) {
+    get().execute({
+      label: "Remove transition",
+      apply(draft) {
+        const t = draft.tracks.find((tr) => tr.id === trackId);
+        if (!t?.transitions) return;
+        t.transitions = t.transitions.filter((tr) => tr.id !== transitionId);
+      },
+    });
+  },
+
   // -------------------------------------------------------------------------
   // Track management (multi-layer timeline)
   // -------------------------------------------------------------------------
@@ -713,6 +908,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setActiveSnap(us) {
     if (get().activeSnapUs !== us) set({ activeSnapUs: us });
+  },
+
+  toggleLoop() {
+    const next = !get().loopPlayback;
+    set({ loopPlayback: next });
+    playbackController.setLoop(next);
   },
 
   // -------------------------------------------------------------------------
@@ -1133,20 +1334,23 @@ function defaultOverlay(
   };
 }
 
-/** Appends an asset clip at the end of the last track of `trackType`.
- *  `overrides` lets callers special-case stills (no intrinsic length). */
+/** Adds an asset clip to the last track of `trackType`, preferring the
+ *  playhead position when it fits without overlapping (next free gap
+ *  otherwise). `overrides` lets callers special-case stills. Returns the
+ *  placed clip. */
 function appendAssetClip(
   draft: EditorProject,
   asset: MediaAsset,
   trackType: "video" | "audio",
   overrides: { durationUs?: number; sourceStartUs?: number; transform?: TimelineClip["transform"] },
-): void {
-  const startUs = draft.tracks
-    .filter((t) => t.type === trackType)
-    .flatMap((t) => t.clips)
-    .reduce((max, c) => Math.max(max, c.startUs + c.durationUs), 0);
+  preferredUs = 0,
+): TimelineClip {
   const durationUs = overrides.durationUs ?? asset.metadata.durationUs;
-  addClipToTrack(draft, trackType, {
+  const existing = draft.tracks
+    .filter((t) => t.type === trackType)
+    .flatMap((t) => t.clips);
+  const startUs = findFreeStartUs(existing, preferredUs, durationUs);
+  const id = addClipToTrack(draft, trackType, {
     startUs,
     durationUs,
     sourceStartUs: overrides.sourceStartUs ?? 0,
@@ -1156,4 +1360,11 @@ function appendAssetClip(
     assetId: asset.id,
     transform: overrides.transform,
   });
+  // Recover the placed clip for the caller (it lives on the target track).
+  for (const t of draft.tracks) {
+    if (t.type !== trackType) continue;
+    const clip = t.clips.find((c) => c.id === id);
+    if (clip) return clip;
+  }
+  throw new Error("appendAssetClip: placed clip not found");
 }

@@ -3,7 +3,8 @@
 import { useMemo, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import type { ClipTransform } from "@/lib/editor/model/types";
-import { findClip } from "@/lib/editor/timeline/TimelineEngine";
+import { findClip, getActiveClips } from "@/lib/editor/timeline/TimelineEngine";
+import { getClipStageRect } from "@/lib/render/previewGeometry";
 import { cx } from "@/components/ui";
 
 /**
@@ -14,9 +15,13 @@ import { cx } from "@/components/ui";
  * the preview: drag the body to move, drag a corner handle to scale
  * (aspect-locked, matching the compositor's uniform scaleX/scaleY).
  *
- * The rect math MUST mirror Compositor.drawMediaLayer:
- *   center at (W/2 + x·W, H/2 + y·H) → rotate → uniform cover·scale.
- * If the compositor changes, this changes with it.
+ * Rect geometry comes from render/previewGeometry.getClipStageRect — the
+ * single source of truth that mirrors Compositor.drawMediaLayer. Preview
+ * click-to-select shares it, so the gizmo and hit-testing can never drift
+ * apart.
+ *
+ * With multiple visual clips selected, dragging the body moves the whole
+ * group by the same delta as ONE undoable command.
  */
 
 interface StageSize {
@@ -33,6 +38,7 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
   const playheadUs = useEditorStore((s) => s.playheadUs);
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const [dragging, setDragging] = useState(false);
 
   const gizmo = useMemo(() => {
@@ -49,40 +55,46 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
     ) {
       return null; // clip not under the playhead — nothing visible to grab
     }
-    const asset = project.mediaAssets.find((a) => a.id === clip.assetId);
-    const bw = asset?.metadata.width;
-    const bh = asset?.metadata.height;
-    if (!bw || !bh) return null;
-
-    const { width: W, height: H } = project.canvas;
-    const t: ClipTransform = { ...{ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 }, ...clip.transform };
-
-    // Compositor geometry, in canvas units → stage px.
-    const coverScale = Math.max(W / bw, H / bh);
-    const scale = stage.width / W; // stage px per canvas px (aspect-locked)
-    const dispW = bw * coverScale * t.scaleX * scale;
-    const dispH = bh * coverScale * t.scaleY * scale;
-    const cxPx = (W / 2 + t.x * W) * scale;
-    const cyPx = (H / 2 + t.y * H) * scale;
-
-    return {
-      clipId: clip.id,
-      transform: t,
-      left: cxPx - dispW / 2,
-      top: cyPx - dispH / 2,
-      width: dispW,
-      height: dispH,
-      rotation: t.rotation,
-      centerX: cxPx,
-      centerY: cyPx,
-    };
+    return getClipStageRect(clip, project, stage);
   }, [project, playheadUs, isPlaying, selectedClipId, stage]);
+
+  /**
+   * Visual clips in the current selection that are under the playhead —
+   * the set a group drag moves together. Computed at drag start.
+   */
+  const collectGroupDragTargets = (): string[] => {
+    if (selectedClipIds.length <= 1) {
+      return gizmo ? [gizmo.clipId] : [];
+    }
+    const idSet = new Set(selectedClipIds);
+    return getActiveClips(project, playheadUs, ["video"])
+      .filter(
+        (item) =>
+          idSet.has(item.clip.id) &&
+          item.clip.assetId != null &&
+          !item.track.hidden,
+      )
+      .map((item) => item.clip.id);
+  };
 
   const rafRef = useRef(0);
   const commit = (clipId: string, patch: Partial<ClipTransform>) => {
     cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
       useEditorStore.getState().updateClipTransform(clipId, patch);
+    });
+  };
+
+  /** Group variant: one batched command for the whole drag gesture. */
+  const commitGroup = (
+    clipIds: string[],
+    patchFor: (clipId: string) => Partial<ClipTransform>,
+  ) => {
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      useEditorStore
+        .getState()
+        .updateClipTransformsBatch(clipIds.map((clipId) => ({ clipId, patch: patchFor(clipId) })));
     });
   };
 
@@ -93,18 +105,44 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
     e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
-    const origX = gizmo.transform.x;
-    const origY = gizmo.transform.y;
     const clipId = gizmo.clipId;
+    const groupIds = collectGroupDragTargets();
+
+    // Freeze each clip's origin transform at drag start — per-move reads of
+    // the store would compound the delta every frame.
+    const store = useEditorStore.getState();
+    const origins = new Map<string, ClipTransform>();
+    for (const id of groupIds) {
+      const found = findClip(store.project, id);
+      if (found) {
+        origins.set(id, {
+          ...{ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 },
+          ...found.clip.transform,
+        });
+      }
+    }
+    // The gizmo clip is always in groupIds, so its origin is always resolved.
+    const single = origins.get(clipId)!;
     setDragging(true);
 
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / stage!.width;
       const dy = (ev.clientY - startY) / stage!.height;
-      commit(clipId, {
-        x: clamp(origX + dx, -1.5, 1.5),
-        y: clamp(origY + dy, -1.5, 1.5),
-      });
+      if (groupIds.length > 1) {
+        commitGroup(groupIds, (id) => {
+          const o = origins.get(id);
+          if (!o) return {};
+          return {
+            x: clamp(o.x + dx, -1.5, 1.5),
+            y: clamp(o.y + dy, -1.5, 1.5),
+          };
+        });
+      } else {
+        commit(clipId, {
+          x: clamp(single.x + dx, -1.5, 1.5),
+          y: clamp(single.y + dy, -1.5, 1.5),
+        });
+      }
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
@@ -125,8 +163,14 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
       4,
       Math.hypot(e.clientX - centerX, e.clientY - centerY),
     );
-    const origScaleX = gizmo.transform.scaleX;
-    const origScaleY = gizmo.transform.scaleY;
+    // Read the live transform at drag start — the rect only carries geometry.
+    const found = findClip(useEditorStore.getState().project, clipId);
+    const t = {
+      ...{ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 },
+      ...found?.clip.transform,
+    };
+    const origScaleX = t.scaleX;
+    const origScaleY = t.scaleY;
     setDragging(true);
 
     const onMove = (ev: PointerEvent) => {
