@@ -59,7 +59,9 @@ import { contentProvider } from "../editor/ai/content";
 import { projectRepository } from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
 
-export type ActivePanel = "media" | "captions" | "hooks" | "cta" | "settings";
+/** Which generator tool the right-hand inspector shows while no clip is
+ *  selected. Selection-based content always wins over this. */
+export type InspectorTool = "captions" | "hooks" | "cta";
 
 /** How vertical space is split between preview and timeline. */
 export type LayoutMode = "flexible" | "preview" | "timeline";
@@ -82,7 +84,12 @@ export interface EditorUIState {
   playheadUs: number;
   zoom: number; // pixels per second on the timeline
   isPlaying: boolean;
-  activePanel: ActivePanel;
+  /** Left media sidebar visibility — ⌘J slides it away like a VS Code panel. */
+  mediaPanelOpen: boolean;
+  /** Right inspector visibility — ⌘B. */
+  inspectorOpen: boolean;
+  /** Generator tool shown in the inspector while nothing is selected. */
+  inspectorTool: InspectorTool;
   isExporting: boolean;
   toastMessage: string | null;
   /** Preview/timeline space split. */
@@ -124,7 +131,9 @@ export interface EditorStore extends EditorUIState {
   canRedo(): boolean;
 
   // --- ui state ---
-  setActivePanel(panel: ActivePanel): void;
+  toggleMediaPanel(): void;
+  toggleInspector(): void;
+  setInspectorTool(tool: InspectorTool): void;
   setSelectedClip(clipId: string | null): void;
   /** Add/remove a clip from the selection (shift/cmd-click). */
   toggleClipSelection(clipId: string): void;
@@ -300,7 +309,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   zoom: 60,
   layoutMode: "flexible",
   isPlaying: false,
-  activePanel: "media",
+  mediaPanelOpen: true,
+  inspectorOpen: true,
+  inspectorTool: "captions",
   isExporting: false,
   toastMessage: null,
 
@@ -389,7 +400,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   canUndo: () => history.undoDepth > 0,
   canRedo: () => history.redoDepth > 0,
 
-  setActivePanel: (panel) => set({ activePanel: panel }),
+  toggleMediaPanel: () => set((s) => ({ mediaPanelOpen: !s.mediaPanelOpen })),
+  toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
+  setInspectorTool: (tool) => set({ inspectorTool: tool }),
   setSelectedClip: (clipId) =>
     set({ selectedClipId: clipId, selectedClipIds: clipId ? [clipId] : [] }),
   toggleClipSelection: (clipId) => {
@@ -1120,7 +1133,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           }
         },
       });
-      get().setActivePanel("captions");
+      // Surface the result where the transcript now lives: the right-hand
+      // inspector, on the captions tool, with nothing selected so the
+      // transcript is what the user actually sees.
+      get().setSelectedClip(null);
+      get().setInspectorTool("captions");
+      set({ inspectorOpen: true });
     } catch (err) {
       console.error("[captions] generation failed", err);
       get().showToast("Caption generation failed. Please try again.");

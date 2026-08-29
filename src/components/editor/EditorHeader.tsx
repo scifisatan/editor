@@ -9,6 +9,8 @@ import { Logo } from "@/components/brand/Logo";
 import { Button, IconButton, Segmented, Tooltip, cx } from "@/components/ui";
 import {
   IconExport,
+  IconPanelLeft,
+  IconPanelRight,
   IconRatioLandscape,
   IconRatioPortrait,
   IconRatioSquare,
@@ -30,6 +32,10 @@ export default function EditorHeader() {
   const redo = useEditorStore((s) => s.redo);
   const canUndo = useEditorStore((s) => s.past.length > 0);
   const canRedo = useEditorStore((s) => s.future.length > 0);
+  const mediaPanelOpen = useEditorStore((s) => s.mediaPanelOpen);
+  const inspectorOpen = useEditorStore((s) => s.inspectorOpen);
+  const toggleMediaPanel = useEditorStore((s) => s.toggleMediaPanel);
+  const toggleInspector = useEditorStore((s) => s.toggleInspector);
   const [showExport, setShowExport] = useState(false);
 
   const durationUs = projectDurationUs(project);
@@ -37,6 +43,16 @@ export default function EditorHeader() {
 
   return (
     <header className="relative z-20 flex h-[52px] shrink-0 items-center gap-3 border-b border-line-subtle bg-surface-1 px-3 edge-light">
+      {/* Panel toggles live at the header's edges — the same muscle memory as
+          VS Code's activity-bar toggles, mirrored for each side. */}
+      <IconButton
+        label="Toggle media panel  ⌘J"
+        icon={<IconPanelLeft size={16} />}
+        onClick={toggleMediaPanel}
+        aria-pressed={mediaPanelOpen}
+        size="sm"
+      />
+
       <Logo />
 
       <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
@@ -99,6 +115,13 @@ export default function EditorHeader() {
           icon={<IconRedo size={16} />}
           onClick={redo}
           disabled={!canRedo}
+          size="sm"
+        />
+        <IconButton
+          label="Toggle inspector  ⌘B"
+          icon={<IconPanelRight size={16} />}
+          onClick={toggleInspector}
+          aria-pressed={inspectorOpen}
           size="sm"
         />
       </div>

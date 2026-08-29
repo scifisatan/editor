@@ -386,6 +386,22 @@ export function IconAlignFrame({
   );
 }
 
+/* ------------------------------------------------------------------ panels */
+
+export const IconPanelLeft = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.8" y="4.8" width="18.4" height="14.4" rx="3.2" />
+    <path d="M9.6 4.8v14.4" />
+  </Svg>
+);
+
+export const IconPanelRight = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.8" y="4.8" width="18.4" height="14.4" rx="3.2" />
+    <path d="M14.4 4.8v14.4" />
+  </Svg>
+);
+
 /* ------------------------------------------------------- track management */
 
 export const IconEye = (p: IconProps) => (

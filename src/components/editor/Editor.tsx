@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import EditorHeader from "./EditorHeader";
 import Sidebar from "./Sidebar";
+import Inspector from "./Inspector";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
 import { TooltipProvider } from "@/components/ui";
@@ -18,6 +19,8 @@ import { IconAlert, IconInfo } from "@/components/icons";
 const MIN_TIMELINE = 132;
 const MIN_PREVIEW = 220;
 const DEFAULT_TIMELINE = 300;
+/** The separator row between the middle panels and the timeline (h-1.5). */
+const HANDLE_H = 6;
 const STORAGE_KEY = "reelcut:timeline-height";
 
 function clampTimeline(height: number, available: number): number {
@@ -26,7 +29,19 @@ function clampTimeline(height: number, available: number): number {
 }
 
 /**
- * Drag-to-resize split between the preview stage and the timeline.
+ * Vertical space shared by the preview row and the timeline: everything
+ * between the header's bottom edge and the viewport bottom, minus the handle.
+ *
+ * `offsetTop` of the middle row IS the header height, and it stays fixed
+ * during a drag (the header never changes height), so this can be sampled at
+ * any point — before, during or after a resize — without snapshotting.
+ */
+function timelineAvailable(el: HTMLElement | null): number {
+  return window.innerHeight - (el?.offsetTop ?? 0) - HANDLE_H;
+}
+
+/**
+ * Drag-to-resize split between the preview stage and the full-width timeline.
  *
  * A video editor's timeline is the primary work surface — how many lanes you
  * can see at once decides whether multi-track editing is practical. A fixed
@@ -34,6 +49,8 @@ function clampTimeline(height: number, available: number): number {
  * decision and remembers it.
  */
 function useTimelineSplit() {
+  // Points at the middle row (library · preview · inspector). The timeline
+  // lives below it, so its height is measured against the viewport bottom.
   const areaRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(DEFAULT_TIMELINE);
   const [dragging, setDragging] = useState(false);
@@ -43,7 +60,7 @@ function useTimelineSplit() {
   useEffect(() => {
     const stored = Number(window.localStorage.getItem(STORAGE_KEY));
     if (Number.isFinite(stored) && stored > 0) {
-      setHeight(clampTimeline(stored, areaRef.current?.clientHeight ?? window.innerHeight));
+      setHeight(clampTimeline(stored, timelineAvailable(areaRef.current)));
     }
   }, []);
 
@@ -52,7 +69,7 @@ function useTimelineSplit() {
     const el = areaRef.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      setHeight((h) => clampTimeline(h, el.clientHeight));
+      setHeight((h) => clampTimeline(h, timelineAvailable(el)));
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -66,8 +83,10 @@ function useTimelineSplit() {
     setDragging(true);
 
     const move = (ev: PointerEvent) => {
-      const rect = el.getBoundingClientRect();
-      setHeight(clampTimeline(rect.bottom - ev.clientY, rect.height));
+      // Pointer height above the viewport bottom, minus the handle, is the
+      // timeline height; `el`'s offsetTop is stable so `available` is too.
+      const h = window.innerHeight - ev.clientY - HANDLE_H;
+      setHeight(clampTimeline(h, timelineAvailable(el)));
     };
     const up = () => {
       setDragging(false);
@@ -89,10 +108,10 @@ function useTimelineSplit() {
     const step = e.shiftKey ? 48 : 12;
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      setHeight((h) => clampTimeline(h + step, el.clientHeight));
+      setHeight((h) => clampTimeline(h + step, timelineAvailable(el)));
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setHeight((h) => clampTimeline(h - step, el.clientHeight));
+      setHeight((h) => clampTimeline(h - step, timelineAvailable(el)));
     }
   }, []);
 
@@ -163,6 +182,16 @@ export default function Editor() {
           case "d":
             e.preventDefault();
             store.duplicateSelectedClips();
+            return;
+          // Panel toggles mirror VS Code: ⌘J for the left side panel, ⌘B for
+          // the right one. The preview simply grows to claim the space.
+          case "j":
+            e.preventDefault();
+            store.toggleMediaPanel();
+            return;
+          case "b":
+            e.preventDefault();
+            store.toggleInspector();
             return;
         }
       }
@@ -282,43 +311,49 @@ export default function Editor() {
 
         <EditorHeader />
 
-        <div className="flex min-h-0 flex-1">
+        {/* Middle row: media library · preview · inspector. Both side panels
+            collapse to zero width (⌘J / ⌘B) and the preview absorbs them. */}
+        <div ref={splitAreaRef} className="flex min-h-0 flex-1">
           <Sidebar />
-          <main ref={splitAreaRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             <VideoPreview />
-
-            {/* Split handle. `separator` with aria-orientation is the role a
-                screen reader announces as a resizable divider. */}
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Resize timeline"
-              tabIndex={0}
-              onPointerDown={split.onPointerDown}
-              onKeyDown={split.onKeyDown}
-              className={[
-                "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
-                "border-t border-line-subtle bg-surface-1",
-                "transition-colors duration-(--dur-1)",
-                split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
-              ].join(" ")}
-            >
-              {/* Grip: a hint, not chrome — it only resolves on hover. */}
-              <span
-                aria-hidden
-                className={[
-                  "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
-                  "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
-                  split.dragging && "opacity-100",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-              />
-            </div>
-
-            <Timeline height={split.height} />
           </main>
+          <Inspector />
         </div>
+
+        {/* Split handle. `separator` with aria-orientation is the role a
+            screen reader announces as a resizable divider. */}
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize timeline"
+          tabIndex={0}
+          onPointerDown={split.onPointerDown}
+          onKeyDown={split.onKeyDown}
+          className={[
+            "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
+            "border-t border-line-subtle bg-surface-1",
+            "transition-colors duration-(--dur-1)",
+            split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
+          ].join(" ")}
+        >
+          {/* Grip: a hint, not chrome — it only resolves on hover. */}
+          <span
+            aria-hidden
+            className={[
+              "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
+              "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
+              split.dragging && "opacity-100",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          />
+        </div>
+
+        {/* The timeline spans the full window width — the classic NLE cut:
+            library left, canvas top, inspector right, and the work surface
+            running edge to edge underneath all of it. */}
+        <Timeline height={split.height} />
 
         {toastMessage && (
           <div
