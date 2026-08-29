@@ -45,13 +45,15 @@ export default function EditorHeader() {
     <header className="relative z-20 flex h-[52px] shrink-0 items-center gap-3 border-b border-line-subtle bg-surface-1 px-3 edge-light">
       {/* Panel toggles live at the header's edges — the same muscle memory as
           VS Code's activity-bar toggles, mirrored for each side. */}
-      <IconButton
-        label="Toggle media panel  ⌘J"
-        icon={<IconPanelLeft size={16} />}
-        onClick={toggleMediaPanel}
-        aria-pressed={mediaPanelOpen}
-        size="sm"
-      />
+      <span className="hidden sm:flex">
+        <IconButton
+          label="Toggle media panel  ⌘J"
+          icon={<IconPanelLeft size={16} />}
+          onClick={toggleMediaPanel}
+          aria-pressed={mediaPanelOpen}
+          size="sm"
+        />
+      </span>
 
       <Logo />
 
@@ -62,7 +64,7 @@ export default function EditorHeader() {
           hover keeps the chrome quiet but makes the affordance discoverable. */}
       <input
         className={cx(
-          "w-56 rounded-md border border-transparent bg-transparent px-2.5 py-1.5",
+          "w-24 sm:w-56 rounded-md border border-transparent bg-transparent px-2.5 py-1.5",
           "text-[13px] font-medium tracking-[-0.01em] text-ink outline-none",
           "transition-colors duration-(--dur-1)",
           "hover:border-line hover:bg-surface-2",
@@ -86,7 +88,7 @@ export default function EditorHeader() {
           label: (
             <>
               {a.icon}
-              <span className="font-mono text-[10px] tabular-nums">{a.value}</span>
+              <span className="hidden sm:inline font-mono text-[10px] tabular-nums">{a.value}</span>
             </>
           ),
         }))}
@@ -97,7 +99,7 @@ export default function EditorHeader() {
       {/* Project duration — the one number worth carrying at the top level,
           and the thing the Export button is about to act on. */}
       {!isEmpty && (
-        <span className="font-mono text-2xs tabular-nums text-ink-faint">
+        <span className="hidden sm:inline font-mono text-2xs tabular-nums text-ink-faint">
           {(durationUs / 1e6).toFixed(1)}s
         </span>
       )}
@@ -117,13 +119,15 @@ export default function EditorHeader() {
           disabled={!canRedo}
           size="sm"
         />
-        <IconButton
-          label="Toggle inspector  ⌘B"
-          icon={<IconPanelRight size={16} />}
-          onClick={toggleInspector}
-          aria-pressed={inspectorOpen}
-          size="sm"
-        />
+        <span className="hidden sm:flex">
+          <IconButton
+            label="Toggle inspector  ⌘B"
+            icon={<IconPanelRight size={16} />}
+            onClick={toggleInspector}
+            aria-pressed={inspectorOpen}
+            size="sm"
+          />
+        </span>
       </div>
 
       <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
@@ -140,7 +144,7 @@ export default function EditorHeader() {
           disabled={isEmpty}
           onClick={() => setShowExport(true)}
         >
-          Export
+          <span className="hidden sm:inline">Export</span>
         </Button>
       </Tooltip>
 

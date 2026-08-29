@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef } from "react";
 import { cx, IconButton } from "@/components/ui";
 import { IconClose } from "@/components/icons";
 
@@ -12,9 +13,15 @@ import { IconClose } from "@/components/icons";
  * pattern as the desktop Sidebar — plus `pointer-events-none` so the closed
  * sheet can never eat a tap meant for the preview.
  *
- * The slide uses a transform transition rather than an entrance animation so
- * a drag-to-close can later drive the same property continuously.
+ * The grip bar drives a pointer-based drag-to-dismiss: dragging down past 30%
+ * of the sheet height (or flicking with enough velocity) closes it; otherwise
+ * it snaps back. The drag temporarily overrides the CSS transition with a
+ * live translateY driven by the pointer delta.
  */
+
+const DISMISS_THRESHOLD = 0.3; // 30% of sheet height
+const VELOCITY_THRESHOLD = 0.4; // px/ms
+
 export default function MobileSheet({
   open,
   onClose,
@@ -26,6 +33,66 @@ export default function MobileSheet({
   title: string;
   children: React.ReactNode;
 }) {
+  const sheetRef = useRef<HTMLElement>(null);
+  const dragState = useRef<{
+    startY: number;
+    startTime: number;
+    currentY: number;
+  } | null>(null);
+
+  const onGripPointerDown = (e: React.PointerEvent) => {
+    const el = sheetRef.current;
+    if (!el) return;
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    // Disable the CSS transition while dragging so translateY is immediate.
+    el.style.transition = "none";
+    dragState.current = {
+      startY: e.clientY,
+      startTime: Date.now(),
+      currentY: e.clientY,
+    };
+  };
+
+  const onGripPointerMove = (e: React.PointerEvent) => {
+    const drag = dragState.current;
+    const el = sheetRef.current;
+    if (!drag || !el) return;
+    drag.currentY = e.clientY;
+    // Only allow downward drag (positive delta).
+    const dy = Math.max(0, e.clientY - drag.startY);
+    el.style.transform = `translateY(${dy}px)`;
+  };
+
+  const onGripPointerUp = (e: React.PointerEvent) => {
+    const drag = dragState.current;
+    const el = sheetRef.current;
+    dragState.current = null;
+    if (!drag || !el) return;
+
+    // Restore the CSS transition.
+    el.style.transition = "";
+    el.style.transform = "";
+
+    const dy = Math.max(0, e.clientY - drag.startY);
+    const elapsed = Date.now() - drag.startTime;
+    const velocity = elapsed > 0 ? dy / elapsed : 0;
+    const sheetH = el.offsetHeight;
+
+    if (dy > sheetH * DISMISS_THRESHOLD || velocity > VELOCITY_THRESHOLD) {
+      onClose();
+    }
+    // Otherwise the CSS transition snaps it back to translateY(0).
+  };
+
+  const onGripPointerCancel = () => {
+    const el = sheetRef.current;
+    dragState.current = null;
+    if (el) {
+      el.style.transition = "";
+      el.style.transform = "";
+    }
+  };
+
   return (
     <div
       className={cx("fixed inset-0 z-40", !open && "pointer-events-none")}
@@ -43,6 +110,7 @@ export default function MobileSheet({
       />
 
       <section
+        ref={sheetRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -53,13 +121,22 @@ export default function MobileSheet({
           open ? "translate-y-0" : "translate-y-full",
         )}
       >
-        {/* Grip — decorative affordance for the future drag-to-close. */}
-        <span
-          aria-hidden
-          className="absolute left-1/2 top-2 h-1 w-9 -translate-x-1/2 rounded-full bg-line-strong"
-        />
+        {/* Grip — drag handle for dismiss gesture. */}
+        <div
+          className="flex cursor-grab items-center justify-center py-2 active:cursor-grabbing"
+          style={{ touchAction: "none" }}
+          onPointerDown={onGripPointerDown}
+          onPointerMove={onGripPointerMove}
+          onPointerUp={onGripPointerUp}
+          onPointerCancel={onGripPointerCancel}
+        >
+          <span
+            aria-hidden
+            className="h-1 w-9 rounded-full bg-line-strong"
+          />
+        </div>
 
-        <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 pb-2.5 pl-4 pt-5">
+        <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 pb-2.5 pl-4">
           <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.01em] text-ink">
             {title}
           </h2>

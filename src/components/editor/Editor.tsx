@@ -2,11 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
+import type { MobileSheetPanel } from "@/lib/stores/editorStore";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import EditorHeader from "./EditorHeader";
 import Sidebar from "./Sidebar";
 import Inspector from "./Inspector";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
+import MobileScrubber from "./mobile/MobileScrubber";
+import MobileSheet from "./mobile/MobileSheet";
+import MobileDock from "./mobile/MobileDock";
+import MediaPanel from "./panels/MediaPanel";
+import InspectorContent from "./InspectorContent";
 import { TooltipProvider } from "@/components/ui";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconAlert, IconInfo } from "@/components/icons";
@@ -128,6 +135,13 @@ export default function Editor() {
   const browserSupported = useEditorStore((s) => s.browserSupported);
   const toastMessage = useEditorStore((s) => s.toastMessage);
   const [splitAreaRef, split] = useTimelineSplit();
+
+  // Mobile shell: two completely different trees, switched by a media query
+  // matching the `sm` breakpoint (640px) — consistent with the dialog's
+  // `bottomStickOnMobile` and the header's Tailwind `sm:` responsive rules.
+  const isMobile = useMediaQuery("(max-width: 640px)");
+  const mobileSheetPanel = useEditorStore((s) => s.mobileSheetPanel);
+  const closeMobileSheet = useEditorStore((s) => s.closeMobileSheet);
 
   useEffect(() => {
     void initialize();
@@ -289,6 +303,16 @@ export default function Editor() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  /* -------------------------------------------------------------- titles */
+
+  const SHEET_TITLES: Record<NonNullable<MobileSheetPanel>, string> = {
+    media: "Media",
+    inspector: "Inspector",
+    captions: "Captions",
+    hooks: "Hooks",
+    cta: "CTA",
+  };
+
   return (
     // A single shared provider means every tooltip in the editor uses one
     // delay budget: the first costs 400ms, neighbours open instantly while the
@@ -311,49 +335,85 @@ export default function Editor() {
 
         <EditorHeader />
 
-        {/* Middle row: media library · preview · inspector. Both side panels
-            collapse to zero width (⌘J / ⌘B) and the preview absorbs them. */}
-        <div ref={splitAreaRef} className="flex min-h-0 flex-1">
-          <Sidebar />
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <VideoPreview />
-          </main>
-          <Inspector />
-        </div>
+        {isMobile ? (
+          /* ====================================================== MOBILE */
+          <>
+            {/* Preview fills available space between header and scrubber. */}
+            <main className="flex min-h-0 flex-1 flex-col">
+              <VideoPreview />
+            </main>
 
-        {/* Split handle. `separator` with aria-orientation is the role a
-            screen reader announces as a resizable divider. */}
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize timeline"
-          tabIndex={0}
-          onPointerDown={split.onPointerDown}
-          onKeyDown={split.onKeyDown}
-          className={[
-            "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
-            "border-t border-line-subtle bg-surface-1",
-            "transition-colors duration-(--dur-1)",
-            split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
-          ].join(" ")}
-        >
-          {/* Grip: a hint, not chrome — it only resolves on hover. */}
-          <span
-            aria-hidden
-            className={[
-              "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
-              "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
-              split.dragging && "opacity-100",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          />
-        </div>
+            {/* Scrubber replaces the full multi-track timeline on mobile. */}
+            <div className="shrink-0 border-t border-line-subtle bg-surface-1 px-2 py-1.5">
+              <MobileScrubber />
+            </div>
 
-        {/* The timeline spans the full window width — the classic NLE cut:
-            library left, canvas top, inspector right, and the work surface
-            running edge to edge underneath all of it. */}
-        <Timeline height={split.height} />
+            {/* Persistent bottom action dock. */}
+            <MobileDock />
+
+            {/* Bottom sheet — the mobile replacement for sidebar + inspector.
+                Always mounted so panel state survives open/close. */}
+            <MobileSheet
+              open={mobileSheetPanel !== null}
+              onClose={closeMobileSheet}
+              title={mobileSheetPanel ? SHEET_TITLES[mobileSheetPanel] : ""}
+            >
+              {mobileSheetPanel === "media" && <MediaPanel />}
+              {(mobileSheetPanel === "inspector" ||
+                mobileSheetPanel === "captions" ||
+                mobileSheetPanel === "hooks" ||
+                mobileSheetPanel === "cta") && <InspectorContent />}
+            </MobileSheet>
+          </>
+        ) : (
+          /* ===================================================== DESKTOP */
+          <>
+            {/* Middle row: media library · preview · inspector. Both side
+                panels collapse to zero width (⌘J / ⌘B) and the preview
+                absorbs them. */}
+            <div ref={splitAreaRef} className="flex min-h-0 flex-1">
+              <Sidebar />
+              <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <VideoPreview />
+              </main>
+              <Inspector />
+            </div>
+
+            {/* Split handle. `separator` with aria-orientation is the role a
+                screen reader announces as a resizable divider. */}
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize timeline"
+              tabIndex={0}
+              onPointerDown={split.onPointerDown}
+              onKeyDown={split.onKeyDown}
+              className={[
+                "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
+                "border-t border-line-subtle bg-surface-1",
+                "transition-colors duration-(--dur-1)",
+                split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
+              ].join(" ")}
+            >
+              {/* Grip: a hint, not chrome — it only resolves on hover. */}
+              <span
+                aria-hidden
+                className={[
+                  "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                  "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
+                  split.dragging && "opacity-100",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              />
+            </div>
+
+            {/* The timeline spans the full window width — the classic NLE cut:
+                library left, canvas top, inspector right, and the work surface
+                running edge to edge underneath all of it. */}
+            <Timeline height={split.height} />
+          </>
+        )}
 
         {toastMessage && (
           <div
@@ -369,3 +429,4 @@ export default function Editor() {
     </TooltipProvider>
   );
 }
+

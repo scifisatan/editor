@@ -506,3 +506,22 @@ input[type="range"]:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* --- Mobile safe areas & touch ------------------------------------------ */
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+/* Hide scrollbars while keeping scroll functional (mobile scrub strip). */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

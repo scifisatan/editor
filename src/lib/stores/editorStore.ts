@@ -60,6 +60,9 @@ import { contentProvider } from "../editor/ai/content";
 import { projectRepository } from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
 
+/** Which panel the mobile bottom sheet is showing (null = closed). */
+export type MobileSheetPanel = "media" | "inspector" | "captions" | "hooks" | "cta" | null;
+
 /** Which generator tool the right-hand inspector shows while no clip is
  *  selected. Selection-based content always wins over this. */
 export type InspectorTool = "captions" | "hooks" | "cta";
@@ -117,6 +120,8 @@ export interface EditorUIState {
   activeSnapUs: number | null;
   /** Loop playback: wrap to 0 at the end of the timeline instead of stopping. */
   loopPlayback: boolean;
+  /** Which panel the mobile bottom sheet is showing (null = closed). */
+  mobileSheetPanel: MobileSheetPanel;
 }
 
 export interface EditorStore extends EditorUIState {
@@ -158,6 +163,10 @@ export interface EditorStore extends EditorUIState {
   setZoom(zoom: number): void;
   setLayoutMode(mode: LayoutMode): void;
   showToast(message: string): void;
+  /** Open the mobile bottom sheet to a specific panel. */
+  openMobileSheet(panel: NonNullable<MobileSheetPanel>): void;
+  /** Close the mobile bottom sheet. */
+  closeMobileSheet(): void;
 
   // --- playback (driven by PlaybackController) ---
   _setPlayhead(us: number): void;
@@ -345,6 +354,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
    activeSnapUs: null,
    clipboard: null,
    loopPlayback: false,
+   mobileSheetPanel: null,
 
   async initialize() {
     try {
@@ -449,6 +459,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (get().toastMessage === message) set({ toastMessage: null });
     }, 3200);
   },
+  openMobileSheet: (panel) => set({ mobileSheetPanel: panel }),
+  closeMobileSheet: () => set({ mobileSheetPanel: null }),
 
   _setPlayhead: (us) => set({ playheadUs: us }),
 
