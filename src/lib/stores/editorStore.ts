@@ -61,7 +61,17 @@ import { projectRepository } from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
 
 /** Which panel the mobile bottom sheet is showing (null = closed). */
-export type MobileSheetPanel = "media" | "inspector" | "captions" | "hooks" | "cta" | null;
+export type MobileSheetPanel =
+  | "media"
+  | "inspector"
+  | "captions"
+  | "hooks"
+  | "cta"
+  | "filters"
+  | "volume"
+  | "timing"
+  | "aspect"
+  | null;
 
 /** Which generator tool the right-hand inspector shows while no clip is
  *  selected. Selection-based content always wins over this. */

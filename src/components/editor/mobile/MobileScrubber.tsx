@@ -5,28 +5,38 @@ import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { TRACK_THEME, groupOf } from "../timeline/trackTheme";
 import { cx } from "@/components/ui";
-import { IconFilm } from "@/components/icons";
+import {
+  IconFilm,
+  IconLock,
+  IconMagnet,
+  IconVolumeMute,
+} from "@/components/icons";
 
 /**
- * Pocket scrub strip — the mobile replacement for the full timeline.
+ * MobileScrubber — Pro mobile multi-track filmstrip timeline.
  *
- * A single horizontal filmstrip of every clip in the project, coloured by
- * track identity and stacked in the same media → graphics → audio order the
- * desktop timeline uses. Dragging anywhere scrubs the playhead; tapping a
- * block selects the clip; during playback the strip follows the playhead.
- *
- * Deliberately NOT the desktop timeline: no lane management, no drag-to-move,
- * no zoom. On a phone the strip's job is navigation and selection — structural
- * edits happen through the clip sheet and the dock.
+ * Full touch interaction:
+ * - Fluid horizontal scrolling across the entire project with native touch momentum
+ * - Dedicated top ruler scrub bar with auto-edge scroll
+ * - Playhead thumb dragging
+ * - Tap-to-seek without blocking scroll gestures
+ * - Video filmstrips & audio waveforms
+ * - Touch trim handles on selected clips
  */
 
-/** Lane heights per display group, stacked top → bottom. */
-const MEDIA_H = 26;
-const GRAPHIC_H = 16;
-const AUDIO_H = 16;
-const GAP = 3;
-/** Trailing space so the final clip can be centred under the playhead. */
-const TAIL_PAD = 24;
+const MEDIA_H = 46;
+const GRAPHIC_H = 28;
+const AUDIO_H = 32;
+const GAP = 4;
+const TAIL_PAD = 100;
+
+interface TrimDragState {
+  clipId: string;
+  side: "start" | "end";
+  startX: number;
+  origStartUs: number;
+  origDurationUs: number;
+}
 
 export default function MobileScrubber() {
   const project = useEditorStore((s) => s.project);
@@ -34,18 +44,25 @@ export default function MobileScrubber() {
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
+  const trimClip = useEditorStore((s) => s.trimClip);
+  const filmstrips = useEditorStore((s) => s.filmstrips);
+  const waveforms = useEditorStore((s) => s.waveforms);
+  const snapEnabled = useEditorStore((s) => s.snapEnabled);
+  const toggleSnapping = useEditorStore((s) => s.toggleSnapping);
+  const openMobileSheet = useEditorStore((s) => s.openMobileSheet);
 
-  const scrollRef   = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const laneRef = useRef<HTMLDivElement>(null);
-  const scrubbing = useRef(false);
+  const isScrubbingRuler = useRef(false);
+  const pointerStartPos = useRef<{ x: number; y: number } | null>(null);
+  const trimDragRef = useRef<TrimDragState | null>(null);
+  const [, setTrimDrag] = useState<TrimDragState | null>(null);
   const [viewportW, setViewportW] = useState(0);
 
   const durationUs = projectDurationUs(project);
   const durationSec = durationUs / 1e6;
 
-  // Adaptive density: short projects fill the viewport width; long ones keep
-  // scrolling at a legible floor. (Component only mounts on mobile, post-
-  // hydration, so measuring the window here is safe.)
+  // Viewport measurement
   useEffect(() => {
     const measure = () => setViewportW(window.innerWidth);
     measure();
@@ -54,169 +71,472 @@ export default function MobileScrubber() {
   }, []);
 
   const pxPerSec = useMemo(() => {
-    if (!viewportW || durationSec <= 0) return 56;
-    return Math.max(44, Math.min(150, (viewportW - 24) / Math.max(durationSec, 0.5)));
+    if (!viewportW || durationSec <= 0) return 60;
+    return Math.max(48, Math.min(140, (viewportW - 32) / Math.max(durationSec, 0.5)));
   }, [viewportW, durationSec]);
 
   /**
-   * Lane stacking: row slots are assigned per display group (media lanes
-   * first, then graphics, then audio), preserving project.tracks order within
-   * a group — the same z-order the compositor uses.
+   * Lane stacking: media lanes first (46px), graphics lanes (28px), audio lanes (32px).
+   * Strict group sorting ensures no lane index collisions.
    */
   const { rowOfTrack, yOf, totalH } = useMemo(() => {
-    const rowOfTrack = new Map<string, { row: number; h: number }>();
-    let media = 0;
-    let graphics = 0;
-    let audio = 0;
-    for (const t of project.tracks) {
-      const g = groupOf(t.type);
-      if (g === "media") rowOfTrack.set(t.id, { row: media++, h: MEDIA_H });
-      else if (g === "graphics") rowOfTrack.set(t.id, { row: media + graphics++, h: GRAPHIC_H });
-      else rowOfTrack.set(t.id, { row: media + graphics + audio++, h: AUDIO_H });
-    }
+    const activeTracks = project.tracks.filter((t) => t.clips.length > 0);
+    const tracksToRender =
+      activeTracks.length > 0 ? activeTracks : project.tracks.slice(0, 1);
 
-    // y offset per row slot, walked in group order.
-    const ordered = [...rowOfTrack.values()].sort((a, b) => a.row - b.row);
+    const mediaTracks = tracksToRender.filter((t) => groupOf(t.type) === "media");
+    const graphicTracks = tracksToRender.filter((t) => groupOf(t.type) === "graphics");
+    const audioTracks = tracksToRender.filter((t) => groupOf(t.type) === "audio");
+    const sorted = [...mediaTracks, ...graphicTracks, ...audioTracks];
+
+    const rowOfTrack = new Map<string, { row: number; h: number }>();
     const yOf: number[] = [];
-    let y = 4;
-    for (const info of ordered) {
-      yOf[info.row] = y;
-      y += info.h + GAP;
-    }
-    const totalH = Math.max(y - GAP + 4, MEDIA_H + 8);
+    let currentY = 18; // space for time ruler tick labels at the top
+
+    sorted.forEach((track, index) => {
+      const g = groupOf(track.type);
+      const h = g === "media" ? MEDIA_H : g === "audio" ? AUDIO_H : GRAPHIC_H;
+      rowOfTrack.set(track.id, { row: index, h });
+      yOf[index] = currentY;
+      currentY += h + GAP;
+    });
+
+    const totalH = Math.max(currentY + 6, MEDIA_H + 24);
     return { rowOfTrack, yOf, totalH };
   }, [project.tracks]);
 
-  /* ---- follow + scrub (continued below) ---- */
+  // Auto-follow playhead during playback
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || scrubbing.current) return;
+    if (!el || isScrubbingRuler.current || trimDragRef.current) return;
     const x = (playheadUs / 1e6) * pxPerSec;
     if (isPlaying) {
       if (x < el.scrollLeft + 24 || x > el.scrollLeft + el.clientWidth * 0.62) {
         el.scrollLeft = Math.max(0, x - el.clientWidth * 0.45);
       }
-    } else if (x < el.scrollLeft + 8) {
-      el.scrollLeft = Math.max(0, x - 32);
-    } else if (x > el.scrollLeft + el.clientWidth - 8) {
-      el.scrollLeft = x - el.clientWidth + 32;
     }
   }, [playheadUs, isPlaying, pxPerSec]);
 
-  const scrubTo = (clientX: number) => {
-    const el = laneRef.current;
-    if (!el || durationUs <= 0) return;
-    const rect = el.getBoundingClientRect();
+  // Ruler Scrubbing & Auto-pan
+  const scrubToClientX = (clientX: number) => {
+    const lane = laneRef.current;
+    const scroll = scrollRef.current;
+    if (!lane || !scroll || durationUs <= 0) return;
+    const rect = lane.getBoundingClientRect();
     const us = ((clientX - rect.left) / pxPerSec) * 1e6;
     playbackController.seekTo(Math.max(0, Math.min(durationUs, us)));
+
+    // Auto-scroll when scrubbing near edges
+    const scrollRect = scroll.getBoundingClientRect();
+    const edgeDist = 40;
+    if (clientX > scrollRect.right - edgeDist) {
+      scroll.scrollLeft += 10;
+    } else if (clientX < scrollRect.left + edgeDist) {
+      scroll.scrollLeft = Math.max(0, scroll.scrollLeft - 10);
+    }
   };
 
-  const contentWidth = Math.max(durationSec * pxPerSec + TAIL_PAD, 120);
-  const playheadX = (playheadUs / 1e6) * pxPerSec;
+  const onRulerPointerDown = (e: React.PointerEvent) => {
+    if (durationUs <= 0) return;
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    isScrubbingRuler.current = true;
+    scrubToClientX(e.clientX);
+  };
 
-  // One tick per second; labels every 5s — below ~40px/s they crowd out.
+  const onRulerPointerMove = (e: React.PointerEvent) => {
+    if (isScrubbingRuler.current) {
+      scrubToClientX(e.clientX);
+    }
+  };
+
+  const onRulerPointerUp = () => {
+    isScrubbingRuler.current = false;
+  };
+
+  const clipPointerStart = useRef<{ id: string; x: number; y: number } | null>(null);
+
+  // Lane Tap vs Scroll detection
+  const handleLanePointerDown = (e: React.PointerEvent) => {
+    pointerStartPos.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleLanePointerUp = (e: React.PointerEvent) => {
+    const start = pointerStartPos.current;
+    pointerStartPos.current = null;
+    if (!start) return;
+
+    // Movement < 6px is a tap (seek), >= 6px is a scroll gesture
+    const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+    if (dist < 6) {
+      if (durationUs <= 0) {
+        // Tapping empty timeline opens the media sheet!
+        openMobileSheet("media");
+        return;
+      }
+      if (laneRef.current) {
+        const rect = laneRef.current.getBoundingClientRect();
+        const us = ((e.clientX - rect.left) / pxPerSec) * 1e6;
+        playbackController.seekTo(Math.max(0, Math.min(durationUs, us)));
+
+        // If user tapped empty timeline space (NOT on a clip), deselect
+        const targetEl = e.target as HTMLElement | null;
+        const isClip = targetEl?.closest("[data-clip-id]");
+        if (!isClip) {
+          setSelectedClip(null);
+        }
+      }
+    }
+  };
+
+  const handleClipPointerDown = (e: React.PointerEvent, clipId: string) => {
+    clipPointerStart.current = { id: clipId, x: e.clientX, y: e.clientY };
+  };
+
+  const handleClipPointerUp = (e: React.PointerEvent, clipId: string) => {
+    const start = clipPointerStart.current;
+    clipPointerStart.current = null;
+    if (!start || start.id !== clipId) return;
+
+    const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+    if (dist < 6) {
+      e.stopPropagation();
+      setSelectedClip(clipId);
+    }
+  };
+
+  // Touch Trimming Handlers
+  const beginTrim = (
+    e: React.PointerEvent,
+    clipId: string,
+    side: "start" | "end",
+    clipStartUs: number,
+    clipDurationUs: number,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+
+    const drag: TrimDragState = {
+      clipId,
+      side,
+      startX: e.clientX,
+      origStartUs: clipStartUs,
+      origDurationUs: clipDurationUs,
+    };
+    trimDragRef.current = drag;
+    setTrimDrag(drag);
+
+    const onMove = (ev: PointerEvent) => {
+      const cur = trimDragRef.current;
+      if (!cur) return;
+      const deltaSec = (ev.clientX - cur.startX) / pxPerSec;
+      const deltaUs = deltaSec * 1e6;
+
+      if (cur.side === "start") {
+        const minDurUs = 200_000;
+        const maxStartUs = cur.origStartUs + cur.origDurationUs - minDurUs;
+        const newStartUs = Math.max(0, Math.min(maxStartUs, cur.origStartUs + deltaUs));
+        const newDurUs = cur.origStartUs + cur.origDurationUs - newStartUs;
+        trimClip(cur.clipId, { newStartUs, newDurationUs: newDurUs });
+        playbackController.seekTo(newStartUs);
+      } else {
+        const minDurUs = 200_000;
+        const newDurUs = Math.max(minDurUs, cur.origDurationUs + deltaUs);
+        trimClip(cur.clipId, { newDurationUs: newDurUs });
+        playbackController.seekTo(cur.origStartUs + newDurUs);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      trimDragRef.current = null;
+      setTrimDrag(null);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const contentWidth = Math.max(durationSec * pxPerSec + TAIL_PAD, (viewportW || 320) + 60);
+  const playheadX = (playheadUs / 1e6) * pxPerSec;
   const seconds = Math.floor(durationSec);
-  const showLabels = pxPerSec >= 40;
+  const showLabels = pxPerSec >= 36;
+  const scrubberHeight = Math.min(185, Math.max(80, totalH));
 
   return (
-    <div className="relative">
+    <div className="relative flex flex-col">
+      {/* Top Scrubber Toolbar: Snapping toggle & Timecode */}
+      <div className="flex h-7 shrink-0 items-center justify-between px-1 pb-1 text-2xs">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={toggleSnapping}
+            className={cx(
+              "flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium transition-colors",
+              snapEnabled
+                ? "bg-primary/20 text-primary border border-primary/40"
+                : "bg-surface-2 text-ink-faint hover:text-ink-muted border border-line-subtle",
+            )}
+            aria-label="Toggle timeline snapping"
+          >
+            <IconMagnet size={11} />
+            <span>Snap {snapEnabled ? "On" : "Off"}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10px] tabular-nums text-ink-muted">
+            <span className="text-ink font-semibold">{(playheadUs / 1e6).toFixed(2)}s</span>
+            <span className="text-ink-faint"> / {(durationUs / 1e6).toFixed(1)}s</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Main Track Filmstrip — Natural touch scrolling container */}
       <div
         ref={scrollRef}
-        className="no-scrollbar overflow-x-auto overflow-y-hidden"
-        style={{ height: totalH }}
+        className="no-scrollbar overflow-x-auto overflow-y-auto rounded-lg bg-surface-2/60 border border-line-subtle p-0.5"
+        style={{
+          height: scrubberHeight,
+          maxHeight: 185,
+          WebkitOverflowScrolling: "touch",
+          overscrollBehaviorX: "contain",
+        }}
       >
         <div
           ref={laneRef}
-          // Horizontal gestures scrub (handled here); vertical gestures stay
-          // native so the page can still scroll if the strip is near an edge.
-          style={{ width: contentWidth, touchAction: "pan-y" }}
-          className="relative h-full"
-          onPointerDown={(e) => {
-            if (durationUs <= 0) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            scrubbing.current = true;
-            scrubTo(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (scrubbing.current) scrubTo(e.clientX);
-          }}
-          onPointerUp={() => (scrubbing.current = false)}
-          onPointerCancel={() => (scrubbing.current = false)}
+          style={{ width: contentWidth, height: totalH }}
+          className="relative select-none"
+          onPointerDown={handleLanePointerDown}
+          onPointerUp={handleLanePointerUp}
         >
-          {/* Second ticks + labels */}
-          {Array.from({ length: seconds + 1 }, (_, i) => (
-            <span key={i} aria-hidden className="absolute top-0 bottom-0">
-              <span
-                className="absolute top-0 w-px bg-line-subtle"
-                style={{ left: i * pxPerSec, height: "100%" }}
-              />
-              {showLabels && i % 5 === 0 && (
+          {/* Top Ruler / Scrub Surface (Tap or drag here to scrub directly) */}
+          <div
+            className="absolute inset-x-0 top-0 h-4 z-20 cursor-ew-resize select-none"
+            style={{ touchAction: "none" }}
+            onPointerDown={onRulerPointerDown}
+            onPointerMove={onRulerPointerMove}
+            onPointerUp={onRulerPointerUp}
+            onPointerCancel={onRulerPointerUp}
+          >
+            {Array.from({ length: seconds + 1 }, (_, i) => (
+              <span key={i} aria-hidden className="absolute top-0 bottom-0 pointer-events-none">
                 <span
-                  className="absolute top-0.5 -translate-x-1/2 font-mono text-[8px] tabular-nums text-ink-faint"
-                  style={{ left: i * pxPerSec + 1 }}
-                >
-                  {i}s
-                </span>
-              )}
-            </span>
-          ))}
+                  className="absolute top-0 w-px bg-line-subtle/80"
+                  style={{ left: i * pxPerSec, height: totalH }}
+                />
+                {showLabels && (i % 2 === 0 || pxPerSec > 60) && (
+                  <span
+                    className="absolute top-0 -translate-x-1/2 font-mono text-[8px] tabular-nums text-ink-faint"
+                    style={{ left: i * pxPerSec + 1 }}
+                  >
+                    {i}s
+                  </span>
+                )}
+              </span>
+            ))}
+          </div>
 
-          {/* Clip blocks, colored by track identity */}
+          {/* Clips */}
           {project.tracks.flatMap((t) =>
             t.clips.map((c) => {
               const info = rowOfTrack.get(t.id);
               if (!info) return null;
               const theme = TRACK_THEME[t.type];
               const selected = c.id === selectedClipId;
+              const thumbs = c.assetId ? filmstrips[c.assetId] : undefined;
+              const asset = project.mediaAssets.find((a) => a.id === c.assetId);
+              const label =
+                c.caption?.text ?? c.overlay?.text ?? asset?.name ?? theme.label;
+              const clipLeft = (c.startUs / 1e6) * pxPerSec;
+              const clipWidth = Math.max(12, (c.durationUs / 1e6) * pxPerSec - 2);
+              const topY = yOf[info.row] ?? 18;
+
               return (
-                <button
+                <div
                   key={c.id}
-                  aria-label={`Select ${theme.label} clip`}
-                  aria-pressed={selected}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  data-clip-id={c.id}
+                  role="button"
+                  tabIndex={0}
+                  onPointerDown={(e) => handleClipPointerDown(e, c.id)}
+                  onPointerUp={(e) => handleClipPointerUp(e, c.id)}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedClip(c.id);
                   }}
                   className={cx(
-                    "absolute cursor-pointer overflow-hidden rounded-[4px] text-left",
-                    "ring-1 ring-inset transition-shadow duration-(--dur-1)",
+                    "absolute cursor-pointer overflow-hidden rounded-[5px] text-left",
+                    "transition-shadow duration-(--dur-1)",
                     selected
-                      ? "z-10 ring-2 ring-primary"
-                      : "ring-white/10 active:ring-white/25",
+                      ? "z-30 ring-2 ring-primary shadow-lg"
+                      : "ring-1 ring-white/10 active:ring-white/25",
                   )}
                   style={{
-                    left: (c.startUs / 1e6) * pxPerSec,
-                    width: Math.max(6, (c.durationUs / 1e6) * pxPerSec - 2),
-                    top: yOf[info.row] ?? 4,
+                    left: clipLeft,
+                    width: clipWidth,
+                    top: topY,
                     height: info.h,
                     background: theme.fill,
-                    borderLeft: `2px solid ${theme.color}`,
                   }}
-                />
+                >
+                  {/* Top accent border */}
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+                    style={{ background: theme.color }}
+                  />
+
+                  {/* Video Thumbnails Strip */}
+                  {t.type === "video" && thumbs && thumbs.length > 0 && (
+                    <div className="pointer-events-none absolute inset-0 top-[2px] flex opacity-75">
+                      {Array.from({ length: Math.ceil(clipWidth / 48) }).map((_, i) => (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          key={i}
+                          src={thumbs[i % thumbs.length]}
+                          alt=""
+                          className="h-full shrink-0 object-cover"
+                          style={{ width: 48 }}
+                          draggable={false}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Audio Waveform */}
+                  {t.type === "audio" && c.assetId && waveforms[c.assetId] && (
+                    <MiniWaveform
+                      peaks={waveforms[c.assetId]}
+                      width={clipWidth}
+                      height={info.h - 4}
+                      color="rgba(55, 211, 153, 0.45)"
+                    />
+                  )}
+
+                  {/* Clip Label */}
+                  <span className="pointer-events-none absolute inset-x-1.5 bottom-1 truncate font-mono text-[9px] font-medium text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.9)]">
+                    {label}
+                  </span>
+
+                  {/* Lock Indicator */}
+                  {t.locked && (
+                    <span className="pointer-events-none absolute left-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/60 text-ink-muted">
+                      <IconLock size={9} />
+                    </span>
+                  )}
+
+                  {/* Audio Muted Indicator */}
+                  {t.type === "audio" && c.gain === 0 && (
+                    <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/60 text-danger">
+                      <IconVolumeMute size={9} />
+                    </span>
+                  )}
+
+                  {/* CapCut-style Touch Trim Handles (when clip is selected) */}
+                  {selected && !t.locked && (
+                    <>
+                      {/* Left Trim Handle */}
+                      <div
+                        onPointerDown={(e) =>
+                          beginTrim(e, c.id, "start", c.startUs, c.durationUs)
+                        }
+                        className="absolute inset-y-0 left-0 z-40 flex w-4 cursor-ew-resize items-center justify-center bg-primary rounded-l-[4px] shadow-sm"
+                        style={{ touchAction: "none" }}
+                      >
+                        <span className="h-3 w-0.5 rounded-full bg-white" />
+                      </div>
+
+                      {/* Right Trim Handle */}
+                      <div
+                        onPointerDown={(e) =>
+                          beginTrim(e, c.id, "end", c.startUs, c.durationUs)
+                        }
+                        className="absolute inset-y-0 right-0 z-40 flex w-4 cursor-ew-resize items-center justify-center bg-primary rounded-r-[4px] shadow-sm"
+                        style={{ touchAction: "none" }}
+                      >
+                        <span className="h-3 w-0.5 rounded-full bg-white" />
+                      </div>
+                    </>
+                  )}
+                </div>
               );
             }),
           )}
 
-          {/* Empty hint */}
+          {/* Empty hint — tapping opens media library sheet */}
           {durationUs <= 0 && (
-            <span className="absolute inset-0 flex items-center gap-2 pl-1 text-2xs text-ink-faint">
-              <IconFilm size={13} />
-              Add media to start cutting
-            </span>
+            <div
+              onClick={() => openMobileSheet("media")}
+              className="absolute inset-0 flex cursor-pointer items-center justify-center p-2"
+            >
+              <div className="flex items-center gap-2 rounded-lg border border-dashed border-line-strong/60 bg-surface-2/90 px-3.5 py-2 text-2xs font-medium text-ink-muted shadow-xs transition-colors hover:bg-surface-3 active:bg-surface-4">
+                <IconFilm size={15} className="text-primary" />
+                <span>Tap to add media</span>
+              </div>
+            </div>
           )}
 
           {/* Playhead */}
-          <span
-            aria-hidden
-            className="pointer-events-none absolute top-0 bottom-0 z-20 w-0.5 -translate-x-1/2 rounded-full bg-primary shadow-[0_0_6px_var(--cobalt-glow)]"
+          <div
+            className="pointer-events-none absolute top-0 bottom-0 z-40 w-5 -translate-x-1/2 flex justify-center"
             style={{ left: playheadX }}
           >
-            {/* Thumb — widens the grab target visually without eating taps. */}
-            <span className="absolute -top-0.5 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-primary" />
-          </span>
+            {/* Center needle line (transparent to pointer events) */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-0 bottom-0 w-0.5 rounded-full bg-primary shadow-[0_0_8px_var(--cobalt)]"
+            />
+            {/* Top grab thumb knob (interactive) */}
+            <span
+              aria-hidden
+              className="pointer-events-auto absolute -top-1 h-4 w-4 cursor-ew-resize rounded-full bg-primary border-2 border-white shadow-md"
+              style={{ touchAction: "none" }}
+              onPointerDown={onRulerPointerDown}
+              onPointerMove={onRulerPointerMove}
+              onPointerUp={onRulerPointerUp}
+              onPointerCancel={onRulerPointerUp}
+            />
+          </div>
         </div>
       </div>
     </div>
   );
+}
+
+/** Mini canvas waveform for mobile audio clips */
+function MiniWaveform({
+  peaks,
+  width,
+  height,
+  color,
+}: {
+  peaks: Float32Array;
+  width: number;
+  height: number;
+  color: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = Math.max(1, Math.ceil(width));
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, height);
+    ctx.fillStyle = color;
+    const barW = 2;
+    const gap = 1;
+    for (let x = 0; x < width; x += barW + gap) {
+      const bin = Math.min(peaks.length - 1, Math.floor((x / width) * peaks.length));
+      const v = peaks[bin] || 0;
+      const bh = Math.max(2, v * (height - 4));
+      const y = (height - bh) / 2;
+      ctx.fillRect(x, y, barW, bh);
+    }
+  }, [peaks, width, height, color]);
+
+  return <canvas ref={canvasRef} className="pointer-events-none absolute inset-y-0 left-0" />;
 }

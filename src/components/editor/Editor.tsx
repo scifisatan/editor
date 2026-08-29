@@ -12,7 +12,16 @@ import Timeline from "./timeline/Timeline";
 import MobileScrubber from "./mobile/MobileScrubber";
 import MobileSheet from "./mobile/MobileSheet";
 import MobileDock from "./mobile/MobileDock";
+import {
+  MobileAspectPanel,
+  MobileFilterPanel,
+  MobileTimingPanel,
+  MobileVolumePanel,
+} from "./mobile/MobilePanels";
 import MediaPanel from "./panels/MediaPanel";
+import CaptionPanel from "./panels/CaptionPanel";
+import HookPanel from "./panels/HookPanel";
+import CTAPanel from "./panels/CTAPanel";
 import InspectorContent from "./InspectorContent";
 import { TooltipProvider } from "@/components/ui";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
@@ -306,11 +315,15 @@ export default function Editor() {
   /* -------------------------------------------------------------- titles */
 
   const SHEET_TITLES: Record<NonNullable<MobileSheetPanel>, string> = {
-    media: "Media",
-    inspector: "Inspector",
-    captions: "Captions",
-    hooks: "Hooks",
-    cta: "CTA",
+    media: "Media Library",
+    inspector: "Clip Inspector",
+    captions: "Auto Captions & Subtitles",
+    hooks: "AI Hook Generator",
+    cta: "AI Call to Action",
+    filters: "Filter Presets",
+    volume: "Volume & Audio",
+    timing: "Clip Timing",
+    aspect: "Canvas Aspect Ratio",
   };
 
   return (
@@ -318,7 +331,7 @@ export default function Editor() {
     // delay budget: the first costs 400ms, neighbours open instantly while the
     // group stays "warm". Per-tooltip timers made scanning a toolbar feel slow.
     <TooltipProvider delay={400} closeDelay={80}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg text-ink select-none">
+      <div className="flex h-[100svh] w-screen flex-col overflow-hidden bg-bg text-ink select-none">
         {!browserSupported && (
           <div
             role="alert"
@@ -339,12 +352,12 @@ export default function Editor() {
           /* ====================================================== MOBILE */
           <>
             {/* Preview fills available space between header and scrubber. */}
-            <main className="flex min-h-0 flex-1 flex-col">
+            <main className="flex min-h-[220px] flex-1 flex-col overflow-hidden">
               <VideoPreview />
             </main>
 
             {/* Scrubber replaces the full multi-track timeline on mobile. */}
-            <div className="shrink-0 border-t border-line-subtle bg-surface-1 px-2 py-1.5">
+            <div className="shrink-0 border-t border-line-subtle bg-surface-1 px-2 py-1">
               <MobileScrubber />
             </div>
 
@@ -359,10 +372,14 @@ export default function Editor() {
               title={mobileSheetPanel ? SHEET_TITLES[mobileSheetPanel] : ""}
             >
               {mobileSheetPanel === "media" && <MediaPanel />}
-              {(mobileSheetPanel === "inspector" ||
-                mobileSheetPanel === "captions" ||
-                mobileSheetPanel === "hooks" ||
-                mobileSheetPanel === "cta") && <InspectorContent />}
+              {mobileSheetPanel === "captions" && <CaptionPanel />}
+              {mobileSheetPanel === "hooks" && <HookPanel />}
+              {mobileSheetPanel === "cta" && <CTAPanel />}
+              {mobileSheetPanel === "filters" && <MobileFilterPanel />}
+              {mobileSheetPanel === "volume" && <MobileVolumePanel />}
+              {mobileSheetPanel === "timing" && <MobileTimingPanel />}
+              {mobileSheetPanel === "aspect" && <MobileAspectPanel />}
+              {mobileSheetPanel === "inspector" && <InspectorContent />}
             </MobileSheet>
           </>
         ) : (

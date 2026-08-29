@@ -181,7 +181,7 @@ export default function VideoPreview() {
   );
 
   return (
-    <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-5">
+    <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-2 sm:gap-4 p-2 sm:p-5">
       {/* Stage */}
       <div
         ref={frameRef}
@@ -229,13 +229,29 @@ export default function VideoPreview() {
             {project.canvas.width}×{project.canvas.height}
           </span>
 
+          {/* Mobile floating timecode */}
+          {!isEmpty && (
+            <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-between sm:hidden">
+              <span className="rounded-md bg-black/70 px-2 py-0.5 font-mono text-[11px] tabular-nums text-white/90 shadow-sm backdrop-blur-xs">
+                <span className="font-semibold text-primary">{(playhead / 1e6).toFixed(2)}</span>
+                <span className="text-white/60"> / {(durationUs / 1e6).toFixed(2)}s</span>
+              </span>
+              {isPlaying && (
+                <span className="flex items-center gap-1.5 rounded-full bg-primary/90 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white shadow-sm">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                  Live
+                </span>
+              )}
+            </div>
+          )}
+
           {/* On-canvas transform handles for selected video/image overlays. */}
           <TransformGizmo stage={stage} />
         </div>
       </div>
 
-      {/* Transport */}
-      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface-1 p-1 shadow-e2 edge-light">
+      {/* Desktop transport — hidden on mobile where dock provides primary playback */}
+      <div className="hidden sm:flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface-1 p-1 shadow-e2 edge-light">
         <IconButton
           label="Restart"
           icon={<IconRestart size={15} />}

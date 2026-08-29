@@ -1,6 +1,14 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  allowedDevOrigins: [
+    "localhost",
+    "127.0.0.1",
+    "192.168.1.76",
+    "192.168.1.*",
+    "192.168.*.*",
+    "*.local",
+  ],
   async headers() {
     return [
       {

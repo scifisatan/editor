@@ -81,7 +81,7 @@ export function Logo({ size = 28, showWordmark = true }: { size?: number; showWo
     <span className="flex items-center gap-2.5 select-none">
       <LogoMark size={size} />
       {showWordmark && (
-        <span className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
+        <span className="hidden sm:inline text-[15px] font-semibold tracking-[-0.02em] text-ink">
           Reelcut
         </span>
       )}

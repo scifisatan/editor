@@ -42,9 +42,8 @@ export default function EditorHeader() {
   const isEmpty = durationUs <= 0;
 
   return (
-    <header className="relative z-20 flex h-[52px] shrink-0 items-center gap-3 border-b border-line-subtle bg-surface-1 px-3 edge-light">
-      {/* Panel toggles live at the header's edges — the same muscle memory as
-          VS Code's activity-bar toggles, mirrored for each side. */}
+    <header className="relative z-20 flex h-[50px] sm:h-[52px] shrink-0 items-center gap-1.5 sm:gap-3 border-b border-line-subtle bg-surface-1 px-2 sm:px-3 edge-light">
+      {/* Panel toggle for desktop only */}
       <span className="hidden sm:flex">
         <IconButton
           label="Toggle media panel  ⌘J"
@@ -55,17 +54,18 @@ export default function EditorHeader() {
         />
       </span>
 
-      <Logo />
+      {/* Logo: Mark-only on mobile, full wordmark on desktop */}
+      <span className="flex items-center gap-2 shrink-0">
+        <Logo size={26} />
+      </span>
 
-      <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
+      <span aria-hidden className="hidden sm:block mx-0.5 h-4 w-px bg-line-subtle" />
 
-      {/* The old field was a bare transparent input — nothing said it was
-          editable until you happened to hover it. A hairline that resolves on
-          hover keeps the chrome quiet but makes the affordance discoverable. */}
+      {/* Project title input — flexible width on mobile */}
       <input
         className={cx(
-          "w-24 sm:w-56 rounded-md border border-transparent bg-transparent px-2.5 py-1.5",
-          "text-[13px] font-medium tracking-[-0.01em] text-ink outline-none",
+          "min-w-0 flex-1 sm:flex-initial sm:w-48 max-w-[130px] sm:max-w-none truncate rounded-md border border-transparent bg-transparent px-2 py-1",
+          "text-xs sm:text-[13px] font-medium tracking-[-0.01em] text-ink outline-none",
           "transition-colors duration-(--dur-1)",
           "hover:border-line hover:bg-surface-2",
           "focus:border-ring focus:bg-surface-2",
@@ -77,44 +77,71 @@ export default function EditorHeader() {
         spellCheck={false}
       />
 
-      <Segmented
-        size="sm"
-        ariaLabel="Canvas aspect ratio"
-        value={project.aspectRatio}
-        onChange={setAspectRatio}
-        options={ASPECTS.map((a) => ({
-          value: a.value,
-          title: a.title,
-          label: (
-            <>
-              {a.icon}
-              <span className="hidden sm:inline font-mono text-[10px] tabular-nums">{a.value}</span>
-            </>
-          ),
-        }))}
-      />
+      {/* Mobile aspect ratio button — cycles 9:16 -> 1:1 -> 16:9 on tap */}
+      <button
+        onClick={() => {
+          const next =
+            project.aspectRatio === "9:16"
+              ? "1:1"
+              : project.aspectRatio === "1:1"
+                ? "16:9"
+                : "9:16";
+          setAspectRatio(next);
+        }}
+        aria-label={`Aspect ratio: ${project.aspectRatio}. Tap to switch.`}
+        className="flex sm:hidden h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2 px-1.5 text-2xs font-medium text-ink transition-colors hover:bg-surface-3 active:bg-surface-4"
+      >
+        {project.aspectRatio === "9:16" ? (
+          <IconRatioPortrait size={12} />
+        ) : project.aspectRatio === "1:1" ? (
+          <IconRatioSquare size={12} />
+        ) : (
+          <IconRatioLandscape size={12} />
+        )}
+        <span className="font-mono text-[10px] tabular-nums">{project.aspectRatio}</span>
+      </button>
+
+      {/* Desktop segmented control */}
+      <div className="hidden sm:block">
+        <Segmented
+          size="sm"
+          ariaLabel="Canvas aspect ratio"
+          value={project.aspectRatio}
+          onChange={setAspectRatio}
+          options={ASPECTS.map((a) => ({
+            value: a.value,
+            title: a.title,
+            label: (
+              <>
+                {a.icon}
+                <span className="font-mono text-[10px] tabular-nums">{a.value}</span>
+              </>
+            ),
+          }))}
+        />
+      </div>
 
       <div className="flex-1" />
 
-      {/* Project duration — the one number worth carrying at the top level,
-          and the thing the Export button is about to act on. */}
+      {/* Project duration readout */}
       {!isEmpty && (
-        <span className="hidden sm:inline font-mono text-2xs tabular-nums text-ink-faint">
+        <span className="hidden sm:inline font-mono text-2xs tabular-nums text-ink-faint mr-1">
           {(durationUs / 1e6).toFixed(1)}s
         </span>
       )}
 
-      <div className="flex items-center gap-0.5">
+      {/* Undo / Redo buttons */}
+      <div className="flex items-center gap-0.5 shrink-0">
         <IconButton
           label="Undo  ⌘Z"
-          icon={<IconUndo size={16} />}
+          icon={<IconUndo size={15} />}
           onClick={undo}
           disabled={!canUndo}
           size="sm"
         />
         <IconButton
           label="Redo  ⇧⌘Z"
-          icon={<IconRedo size={16} />}
+          icon={<IconRedo size={15} />}
           onClick={redo}
           disabled={!canRedo}
           size="sm"
@@ -130,8 +157,9 @@ export default function EditorHeader() {
         </span>
       </div>
 
-      <span aria-hidden className="mx-1 h-5 w-px bg-line-subtle" />
+      <span aria-hidden className="hidden sm:block mx-0.5 h-4 w-px bg-line-subtle" />
 
+      {/* Export button — compact on mobile, full button on desktop */}
       <Tooltip
         label={isEmpty ? "Add a clip to the timeline first" : "Render and download"}
         side="bottom"
@@ -139,7 +167,7 @@ export default function EditorHeader() {
         <Button
           variant="primary"
           size="sm"
-          className="px-3"
+          className="shrink-0 px-2 sm:px-3 h-7 sm:h-8"
           icon={<IconExport size={14} />}
           disabled={isEmpty}
           onClick={() => setShowExport(true)}
