@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import TimelineRuler from "./TimelineRuler";
 import TimelineTrackRow from "./TimelineTrackRow";
 import TimelinePlayhead from "./TimelinePlayhead";
-import FilterBar from "./FilterBar";
-import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { projectDurationUs, findClip } from "@/lib/editor/timeline/TimelineEngine";
+import { canMergeCaptions, canSplitAt } from "@/lib/editor/timeline/TimelineOperations";
+import { TOOLBAR_ITEMS, resolveSelectionKind } from "./toolbarConfig";
 import {
   GUTTER_WIDTH,
   GROUP_RANK,
@@ -15,13 +16,21 @@ import {
   TRACK_THEME,
   groupOf,
 } from "./trackTheme";
-import { Button, IconButton, Kbd, Slider, Tooltip, cx } from "@/components/ui";
+import { IconButton, Kbd, Slider, Tooltip, cx } from "@/components/ui";
 import { Button as CossButton } from "@/components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import {
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuPopup,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import {
   IconArrowDown,
   IconArrowUp,
+  IconCaptions,
   IconEye,
   IconEyeOff,
   IconFilm,
@@ -35,6 +44,7 @@ import {
   IconPlus,
   IconScissors,
   IconTrash,
+  IconType,
   IconVolume,
   IconVolumeMute,
 } from "@/components/icons";
@@ -130,6 +140,58 @@ export default function Timeline({ height }: { height: number }) {
     [project.tracks],
   );
 
+  // Phase 0.2 — empty lanes don't render. Tracks exist in the model (the
+  // compositor, caption generation and the Hook/CTA tools still target them),
+  // but a fresh project shows rows only for lanes that actually hold clips,
+  // and lanes appear/disappear as clips are placed and deleted.
+  const visibleTracks = useMemo(
+    () => orderedTracks.filter((t) => t.clips.length > 0),
+    [orderedTracks],
+  );
+
+  // Contextual toolbar (Phase 1.4): the leading action block derives from
+  // WHAT is selected, not a static row. See toolbarConfig for the map.
+  const selected = useMemo(
+    () => (selectedClipId ? findClip(project, selectedClipId) : null),
+    [project, selectedClipId],
+  );
+  const selectionKind = resolveSelectionKind(
+    selected?.clip ?? null,
+    selected?.track.type ?? null,
+  );
+  const selectedAsset = selected?.clip.assetId
+    ? project.mediaAssets.find((a) => a.id === selected.clip.assetId)
+    : undefined;
+  // Volume needs an audio-bearing source: audio clips always, video clips
+  // only when their asset actually carries audio.
+  const canEditVolume =
+    selectionKind === "audio" ||
+    (selectionKind === "video" && !!selectedAsset?.metadata.hasAudio);
+  const canMerge =
+    selectionKind === "caption" &&
+    selectedClipIds.length === 2 &&
+    canMergeCaptions(project, selectedClipIds[0], selectedClipIds[1]);
+  const canSplitSelection =
+    !!selected && canSplitAt(project, selected.clip.id, playheadUs);
+
+  // Right-click menu: what was under the pointer decides the contents.
+  // Right-clicking an unselected clip selects it first, matching every
+  // native context menu.
+  const [ctxClipId, setCtxClipId] = useState<string | null>(null);
+  const handleTimelineContextMenu = (e: React.MouseEvent) => {
+    const el = (e.target as HTMLElement).closest("[data-clip-id]");
+    const clipId = el?.getAttribute("data-clip-id") ?? null;
+    if (clipId && clipId !== selectedClipId && !selectedClipIds.includes(clipId)) {
+      useEditorStore.getState().setSelectedClip(clipId);
+    }
+    setCtxClipId(clipId);
+  };
+  const ctxKind = (() => {
+    if (!ctxClipId) return "none" as const;
+    const found = findClip(project, ctxClipId);
+    return resolveSelectionKind(found?.clip ?? null, found?.track.type ?? null);
+  })();
+
   // Auto-scroll to keep the playhead visible during playback.
   //
   // The gutter now shares this scroll container and sits sticky over the first
@@ -161,42 +223,9 @@ export default function Timeline({ height }: { height: number }) {
         className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle px-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         style={{ height: TOOLBAR_HEIGHT }}
       >
-        {/* Clip operations act on the selection, so they lead and they gray
-            out together when there is nothing selected. */}
-        <Button
-          size="sm"
-          className="shrink-0"
-          icon={<IconScissors size={13} />}
-          disabled={!selectedClipId}
-          onClick={() => useEditorStore.getState().splitSelectedAtPlayhead()}
-        >
-          Split
-        </Button>
-        <Button
-          size="sm"
-          className="shrink-0"
-          variant={selectionCount > 0 ? "danger" : "secondary"}
-          icon={<IconTrash size={13} />}
-          disabled={selectionCount === 0}
-          onClick={() => deleteSelectedClips()}
-        >
-          {selectionCount > 1 ? `Delete ${selectionCount}` : "Delete"}
-        </Button>
-
-        <IconButton
-          label="Duplicate  ⌘D"
-          icon={<IconCopy size={13} />}
-          size="sm"
-          tooltipSide="top"
-          disabled={selectionCount === 0}
-          onClick={() => duplicateSelectedClips()}
-        />
-
-        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-subtle" />
-
-        {/* Snapping is a MODE, so it has to be visible at rest rather than
-            living only on a keystroke — you should be able to tell why a clip
-            jumped without pressing anything. */}
+        {/* The toolbar keeps only MODE controls — snapping. Everything that
+            acts on a selection or a location lives in the right-click menu
+            (see the ContextMenu below), so the row stays quiet and stable. */}
         <IconButton
           label={snapEnabled ? "Snapping on  N" : "Snapping off  N"}
           icon={<IconMagnet size={14} />}
@@ -205,36 +234,6 @@ export default function Timeline({ height }: { height: number }) {
           active={snapEnabled}
           onClick={() => toggleSnapping()}
         />
-
-        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-subtle" />
-
-        {/* Two near-identical "+ Layer" / "+ Audio" buttons competed for the
-            same glance. One menu states the intent once and lists the kinds. */}
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button size="sm" className="shrink-0" icon={<IconPlus size={12} />}>
-                Add track
-              </Button>
-            }
-          />
-          <MenuPopup align="start" sideOffset={6} className="min-w-52">
-            <MenuItem
-              onClick={() => useEditorStore.getState().addTimelineTrack("video")}
-            >
-              <IconFilm size={14} />
-              Video layer
-              <span className="ml-auto text-2xs text-ink-faint">stacks for PiP</span>
-            </MenuItem>
-            <MenuItem
-              onClick={() => useEditorStore.getState().addTimelineTrack("audio")}
-            >
-              <IconMusic size={14} />
-              Audio lane
-              <span className="ml-auto text-2xs text-ink-faint">music · VO</span>
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
 
         <div className="flex-1" />
 
@@ -320,10 +319,6 @@ export default function Timeline({ height }: { height: number }) {
         </Popover>
       </div>
 
-      {/* Filter presets for the selected media clip — camera-app style,
-          resident in the timeline rather than a floating inspector. */}
-      <FilterBar />
-
       {/* Gutter + lanes — ONE scroll container for both axes.
        *
        * They used to be two siblings in a flex row: the gutter with
@@ -341,7 +336,12 @@ export default function Timeline({ height }: { height: number }) {
        * flex row, so they cannot disagree about height or position. Sticky
        * positioning keeps the gutter pinned while panning horizontally and the
        * ruler pinned while scrolling vertically. */}
-      <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto">
+      <ContextMenu>
+        <ContextMenuTrigger
+          ref={scrollRef}
+          className="relative min-h-0 flex-1 overflow-auto"
+          onContextMenu={handleTimelineContextMenu}
+        >
         <div style={{ width: GUTTER_WIDTH + contentWidth }} className="relative">
           {/* Ruler row — pinned to the top so time stays readable however far
               down the stack you scroll. */}
@@ -358,7 +358,7 @@ export default function Timeline({ height }: { height: number }) {
             />
           </div>
 
-          {orderedTracks.map((track) => (
+          {visibleTracks.map((track) => (
             <div key={track.id} className="flex">
               <TrackGutterRow
                 track={track}
@@ -384,6 +384,17 @@ export default function Timeline({ height }: { height: number }) {
             </div>
           ))}
 
+          {/* Phase 0.1 — drop-zone detection. Empty canvas space below the
+              content is a target in its own right: dropping here creates a
+              new content-typed lane (B-roll / Overlay / Music…) instead of
+              doing nothing. With no clips at all it becomes the empty state
+              that starts the edit. */}
+          <NewLaneDropZone
+            pxPerUs={pxPerUs}
+            widthUs={viewDurationUs}
+            empty={visibleTracks.length === 0}
+          />
+
           {/* Snap indicator — the line that explains the jump. Drawn under the
               sticky gutter (z-10) so it never paints over the track names. */}
           {activeSnapUs !== null && (
@@ -403,8 +414,197 @@ export default function Timeline({ height }: { height: number }) {
             offsetPx={GUTTER_WIDTH}
           />
         </div>
-      </div>
+        </ContextMenuTrigger>
+
+        {/* Right-click menu — the home for everything that acts on a
+            selection or a location. Contents follow the same config map as
+            the old toolbar (toolbarConfig): a text element never offers
+            Split or Volume, a video clip never offers text editing. On empty
+            space it offers lane creation and paste instead. */}
+        <ContextMenuPopup className="min-w-56">
+          {ctxKind !== "none" && selected ? (
+            TOOLBAR_ITEMS[ctxKind].map((action) => {
+              const clip = selected.clip;
+              switch (action) {
+                case "edit":
+                  return (
+                    <ContextMenuItem
+                      key={action}
+                      onClick={() => useEditorStore.getState().setInspectorOpen(true)}
+                    >
+                      {ctxKind === "caption"
+                        ? <IconCaptions size={14} />
+                        : <IconType size={14} />}
+                      Edit
+                    </ContextMenuItem>
+                  );
+                case "split":
+                  return (
+                    <ContextMenuItem
+                      key={action}
+                      disabled={!canSplitSelection}
+                      onClick={() => useEditorStore.getState().splitSelectedAtPlayhead()}
+                    >
+                      <IconScissors size={14} />
+                      Split at playhead
+                      <ContextMenuShortcut>S</ContextMenuShortcut>
+                    </ContextMenuItem>
+                  );
+                case "volume": {
+                  // Video clips whose asset carries no audio get no volume row.
+                  if (!canEditVolume) return null;
+                  return (
+                    <div key={action} className="flex items-center gap-2 px-2 py-1.5">
+                      <IconVolume size={13} className="shrink-0 text-ink-faint" />
+                      <Slider
+                        aria-label="Clip volume"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        value={[clip.gain ?? 1]}
+                        onValueChange={(v) =>
+                          useEditorStore
+                            .getState()
+                            .setClipGain(clip.id, Array.isArray(v) ? v[0] : v)
+                        }
+                        className="flex-1"
+                      />
+                      <span className="w-9 shrink-0 text-right font-mono text-2xs tabular-nums text-ink-muted">
+                        {Math.round((clip.gain ?? 1) * 100)}%
+                      </span>
+                    </div>
+                  );
+                }
+                case "merge-captions":
+                  return (
+                    <ContextMenuItem
+                      key={action}
+                      disabled={!canMerge}
+                      onClick={() =>
+                        useEditorStore
+                          .getState()
+                          .mergeSelectedCaptions(selectedClipIds[0], selectedClipIds[1])
+                      }
+                    >
+                      <IconCaptions size={14} />
+                      Merge
+                    </ContextMenuItem>
+                  );
+                case "duplicate":
+                  return (
+                    <ContextMenuItem
+                      key={action}
+                      onClick={() => duplicateSelectedClips()}
+                    >
+                      <IconCopy size={14} />
+                      Duplicate
+                      <ContextMenuShortcut>⌘D</ContextMenuShortcut>
+                    </ContextMenuItem>
+                  );
+                case "delete":
+                  return (
+                    <ContextMenuItem
+                      key={action}
+                      variant="destructive"
+                      onClick={() => deleteSelectedClips()}
+                    >
+                      <IconTrash size={14} />
+                      {selectionCount > 1 ? `Delete ${selectionCount}` : "Delete"}
+                      <ContextMenuShortcut>Del</ContextMenuShortcut>
+                    </ContextMenuItem>
+                  );
+              }
+            })
+          ) : (
+            <>
+              {/* Background: lane creation moved here from the toolbar's
+                  "+ Add track" menu — it's a location action, not a mode. */}
+              <ContextMenuItem
+                onClick={() => useEditorStore.getState().addTimelineTrack("video")}
+              >
+                <IconFilm size={14} />
+                Add video layer
+                <span className="ml-auto text-2xs text-ink-faint">stacks for PiP</span>
+              </ContextMenuItem>
+              <ContextMenuItem
+                onClick={() => useEditorStore.getState().addTimelineTrack("audio")}
+              >
+                <IconMusic size={14} />
+                Add audio lane
+                <span className="ml-auto text-2xs text-ink-faint">music · VO</span>
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => useEditorStore.getState().pasteClips()}>
+                <IconCopy size={14} />
+                Paste at playhead
+                <ContextMenuShortcut>⌘V</ContextMenuShortcut>
+              </ContextMenuItem>
+            </>
+          )}
+        </ContextMenuPopup>
+      </ContextMenu>
     </section>
+  );
+}
+
+/** Phase 0.1 — the lane-creation drop target. Sits below the rendered rows;
+ *  when no rows are visible at all it doubles as the empty-timeline state.
+ *  Only asset drags from the Media panel are accepted (`text/x-asset-id`).
+ */
+function NewLaneDropZone({
+  pxPerUs,
+  widthUs,
+  empty,
+}: {
+  pxPerUs: number;
+  widthUs: number;
+  empty: boolean;
+}) {
+  const [hover, setHover] = useState(false);
+
+  return (
+    <div className="flex">
+      <div
+        aria-hidden
+        className="shrink-0 border-b border-line-subtle bg-surface-1"
+        style={{ width: GUTTER_WIDTH, height: empty ? 112 : 48 }}
+      />
+      <div
+        style={{ width: widthUs * pxPerUs, height: empty ? 112 : 48 }}
+        className={cx(
+          "relative flex items-center justify-center border-b border-line-subtle",
+          "transition-colors duration-150",
+          hover && "bg-primary/8 ring-1 ring-inset ring-primary",
+        )}
+        data-testid="new-lane-dropzone"
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("text/x-asset-id")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          setHover(true);
+        }}
+        onDragLeave={() => setHover(false)}
+        onDrop={(e) => {
+          setHover(false);
+          const assetId = e.dataTransfer.getData("text/x-asset-id");
+          if (!assetId) return;
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
+          useEditorStore.getState().dropAssetToNewTrack(assetId, us);
+        }}
+      >
+        {empty ? (
+          <span className="pointer-events-none text-xs text-ink-faint">
+            Drag media here to start your edit — it lands on its own lane
+          </span>
+        ) : hover ? (
+          <span className="pointer-events-none text-xs font-medium text-primary">
+            Drop to create a new lane
+          </span>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
@@ -424,6 +624,13 @@ function TrackGutterRow({
   const store = useEditorStore;
   const group = groupOf(track.type);
   const isVisual = group !== "audio";
+
+  // Phase 0.3 — lane labels are editable in place: double-click the name.
+  const [renaming, setRenaming] = useState(false);
+  const commitRename = (value: string) => {
+    setRenaming(false);
+    store.getState().renameTrack(track.id, value);
+  };
 
   // Hidden lanes render dimmed in the gutter so their state is legible even
   // when the hover-revealed controls are not showing.
@@ -453,12 +660,27 @@ function TrackGutterRow({
       <span style={{ color: theme.color }} className="shrink-0">
         {theme.icon}
       </span>
-      <span
-        className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-muted"
-        title={track.name}
-      >
-        {track.name}
-      </span>
+      {renaming ? (
+        <input
+          autoFocus
+          defaultValue={track.name}
+          aria-label="Track name"
+          onBlur={(e) => commitRename(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") setRenaming(false);
+          }}
+          className="min-w-0 flex-1 rounded-[4px] bg-surface-3 px-1 py-0.5 text-[11px] text-ink outline-none ring-1 ring-primary"
+        />
+      ) : (
+        <span
+          className="min-w-0 flex-1 cursor-text truncate text-[11px] font-medium text-ink-muted"
+          title={`${track.name} — double-click to rename`}
+          onDoubleClick={() => setRenaming(true)}
+        >
+          {track.name}
+        </span>
+      )}
 
       {/* At-rest status: clip count, plus any non-default track state. */}
       <span className="flex shrink-0 items-center gap-1 text-ink-faint transition-opacity duration-(--dur-1) group-hover/gutter:opacity-0 group-focus-within/gutter:opacity-0">

@@ -8,6 +8,7 @@ import HookPanel from "./panels/HookPanel";
 import CTAPanel from "./panels/CTAPanel";
 import CaptionInspector from "./panels/CaptionInspector";
 import AudioClipInspector from "./panels/AudioClipInspector";
+import FilterSection from "./panels/FilterSection";
 import { OverlayCard } from "./panels/OverlayEditor";
 import { Button, Field, NumberInput, Segmented, cx } from "@/components/ui";
 import { IconFilm, IconMegaphone, IconSpark, IconTrash } from "@/components/icons";
@@ -168,6 +169,10 @@ function MediaClipInspector({ clipId }: { clipId: string }) {
           />
         </Field>
       </div>
+
+      {/* Asset-specific look settings live with the rest of the clip's
+          controls (top-right inspector), not on the timeline. */}
+      <FilterSection clipId={clip.id} />
 
       <Button
         variant="danger"

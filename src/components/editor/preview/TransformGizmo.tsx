@@ -47,8 +47,9 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
     if (!found) return null;
     const { clip, track } = found;
     // Gizmo applies to visual asset clips on media lanes only — captions and
-    // text overlays position through their own panel controls.
-    if (track.type !== "video" || track.hidden || !clip.assetId) return null;
+    // text overlays position through their own panel controls. Locked lanes
+    // get no gizmo at all: a handle that moves nothing is a lie.
+    if (track.type !== "video" || track.hidden || track.locked || !clip.assetId) return null;
     if (
       playheadUs < clip.startUs ||
       playheadUs >= clip.startUs + clip.durationUs
@@ -72,7 +73,8 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
         (item) =>
           idSet.has(item.clip.id) &&
           item.clip.assetId != null &&
-          !item.track.hidden,
+          !item.track.hidden &&
+          !item.track.locked,
       )
       .map((item) => item.clip.id);
   };

@@ -12,7 +12,10 @@ rendering path.
   capability detection before decoding, metadata probing (duration, size,
   codec, fps, audio tracks), filmstrip thumbnails and waveform peaks.
 - **Timeline editing** — 9:16 / 1:1 / 16:9 canvases (integer-microsecond
-  timeline), drag-to-move clips with snapping, trim handles, split at playhead,
+  timeline), drop-zone lane assignment (drop on empty space → new content-typed
+  lane; drop directly on a clip → overlay lane), semantic lane names
+  (Main / B-roll / Overlay, double-click to rename), empty lanes hidden,
+  drag-to-move clips with snapping, trim handles, split at playhead,
   delete, zoomable ruler, draggable playhead, undo/redo via command pattern.
 - **Captions** — transcription through an abstracted provider (mock by
   default; OpenAI Whisper when `OPENAI_API_KEY` is set). Word-level timestamps

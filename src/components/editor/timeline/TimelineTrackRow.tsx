@@ -100,6 +100,7 @@ export default function TimelineTrackRow({
     mode: DragState["mode"],
   ): void => {
     if (track.locked) return; // locked lanes reject move AND trim
+    if (e.button !== 0) return; // right-click opens the context menu, not a drag
     e.stopPropagation();
     e.preventDefault();
 

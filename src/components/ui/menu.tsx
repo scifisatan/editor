@@ -64,6 +64,12 @@ export function MenuPopup({
           )}
           data-slot="menu-popup"
           {...props}
+          // Same fall-through as the context menu: a right-click on top of
+          // an open dropdown must not summon the browser's native menu.
+          onContextMenu={(e) => {
+            e.preventDefault();
+            props.onContextMenu?.(e);
+          }}
         >
           <div className="max-h-(--available-height) w-full overflow-y-auto p-1">
             {children}

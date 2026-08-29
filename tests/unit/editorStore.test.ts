@@ -57,7 +57,7 @@ vi.mock("@/lib/editor/persistence/ProjectRepository", () => ({
 
 import { useEditorStore } from "@/lib/stores/editorStore";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
-import type { ClipTransform } from "@/lib/editor/model/types";
+import type { ClipTransform, MediaAsset } from "@/lib/editor/model/types";
 import { DEFAULT_TRANSFORM } from "@/lib/editor/model/types";
 
 function currentProject() {
@@ -266,6 +266,280 @@ describe("audio asset routing", () => {
     const videoTracks = currentProject().tracks.filter((track) => track.type === "video");
     expect(videoTracks[0].clips.some((clip) => clip.assetId === "vid-main")).toBe(true);
     expect(videoTracks[1].clips.some((clip) => clip.assetId === "vid-main")).toBe(false);
+  });
+});
+
+describe("drop-zone track assignment (Phase 0.1)", () => {
+  function mediaAsset(id: string, type: "video" | "audio"): MediaAsset {
+    return {
+      id,
+      name: `${id}.mp4`,
+      type,
+      mimeType: type === "video" ? "video/mp4" : "audio/mpeg",
+      sizeBytes: 1,
+      metadata: { durationUs: 2_000_000, hasAudio: true },
+    };
+  }
+
+  function emptyTracks() {
+    return [
+      { id: "trk-hook", type: "hook" as const, name: "Hook", clips: [] },
+      { id: "trk-cta", type: "cta" as const, name: "CTA", clips: [] },
+      { id: "trk-caption", type: "caption" as const, name: "Captions", clips: [] },
+      { id: "trk-video", type: "video" as const, name: "Main", clips: [] },
+      { id: "trk-audio", type: "audio" as const, name: "Music", clips: [] },
+    ];
+  }
+
+  it("creates a new content-typed lane when dropping on empty timeline space", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-b", "video")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-video"
+          ? {
+              ...t,
+              clips: [
+                { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-main" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    useEditorStore.getState().dropAssetToNewTrack("vid-b", 6_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(2);
+    expect(videoTracks[1].name).toBe("B-roll");
+    expect(videoTracks[1].clips[0].assetId).toBe("vid-b");
+    expect(videoTracks[1].clips[0].startUs).toBe(6_000_000);
+  });
+
+  it("bootstraps the hidden empty lane when no compatible lane has content", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-a", "video")],
+      tracks: emptyTracks(),
+    });
+
+    useEditorStore.getState().dropAssetToNewTrack("vid-a", 1_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(1);
+    expect(videoTracks[0].clips[0].assetId).toBe("vid-a");
+  });
+
+  it("names a second audio lane SFX when content already exists", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("aud-2", "audio")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-audio"
+          ? {
+              ...t,
+              clips: [
+                { id: "a1", startUs: 0, durationUs: 5_000_000, assetId: "aud-1" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    useEditorStore.getState().dropAssetToNewTrack("aud-2", 0);
+
+    const audioTracks = currentProject().tracks.filter((t) => t.type === "audio");
+    expect(audioTracks).toHaveLength(2);
+    expect(audioTracks[1].name).toBe("SFX");
+  });
+
+  it("routes a row drop landing ON an existing clip to a new overlay lane", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-b", "video")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-video"
+          ? {
+              ...t,
+              clips: [
+                { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-main" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    // 2s is strictly inside the 0–5s clip → overlay intent.
+    useEditorStore.getState().dropAssetToTrack("vid-b", "trk-video", 2_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(2);
+    expect(videoTracks[0].clips).toHaveLength(1); // main lane untouched
+    expect(videoTracks[1].clips[0].startUs).toBe(2_000_000);
+  });
+
+  it("a row drop on free space stays on that row", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-b", "video")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-video"
+          ? {
+              ...t,
+              clips: [
+                { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-main" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    useEditorStore.getState().dropAssetToTrack("vid-b", "trk-video", 5_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(1);
+    expect(videoTracks[0].clips).toHaveLength(2);
+    expect(videoTracks[0].clips[1].startUs).toBe(5_000_000);
+  });
+});
+
+describe("track rename (Phase 0.3)", () => {
+  it("renames a lane and the rename is undoable", () => {
+    useEditorStore.getState().renameTrack("trk-video", "My Main");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.name).toBe("My Main");
+
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.name).not.toBe("My Main");
+  });
+
+  it("ignores blank names", () => {
+    const before = currentProject().tracks.find((t) => t.id === "trk-video")!.name;
+    useEditorStore.getState().renameTrack("trk-video", "   ");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.name).toBe(before);
+  });
+});
+
+describe("locked tracks are read-only", () => {
+  function lockedSetup() {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [
+        {
+          id: "vid-l",
+          name: "l.mp4",
+          type: "video",
+          mimeType: "video/mp4",
+          sizeBytes: 1,
+          metadata: { durationUs: 5_000_000, hasAudio: true },
+        },
+      ],
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video" as const,
+          name: "Main",
+          locked: true,
+          clips: [
+            { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+        { id: "trk-video-2", type: "video" as const, name: "B-roll", clips: [] },
+      ],
+    });
+  }
+
+  it("blocks deleting clips on locked lanes", () => {
+    lockedSetup();
+    useEditorStore.setState({ selectedClipId: "v1", selectedClipIds: ["v1"] });
+    useEditorStore.getState().deleteSelectedClips();
+    expect(currentProject().tracks[0].clips).toHaveLength(1);
+
+    useEditorStore.getState().deleteClipById("v1");
+    expect(currentProject().tracks[0].clips).toHaveLength(1);
+  });
+
+  it("deletes only the editable part of a mixed selection, keeping locked clips selected", () => {
+    lockedSetup();
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: [
+        ...currentProject().tracks,
+        {
+          id: "trk-video-3",
+          type: "video" as const,
+          name: "Overlay",
+          clips: [
+            { id: "v2", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+      ],
+    });
+    useEditorStore.setState({
+      selectedClipId: "v2",
+      selectedClipIds: ["v1", "v2"],
+    });
+    useEditorStore.getState().deleteSelectedClips();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+    expect(currentProject().tracks.find((t) => t.id === "trk-video-3")!.clips).toHaveLength(0);
+    // The locked clip stays selected so the skip is visible.
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["v1"]);
+  });
+
+  it("blocks duplicating locked clips", () => {
+    lockedSetup();
+    useEditorStore.setState({ selectedClipId: "v1", selectedClipIds: ["v1"] });
+    useEditorStore.getState().duplicateSelectedClips();
+    expect(currentProject().tracks.flatMap((t) => t.clips)).toHaveLength(1);
+  });
+
+  it("blocks gizmo transforms on locked clips", () => {
+    lockedSetup();
+    useEditorStore.getState().updateClipTransform("v1", { x: 0.5 });
+    expect(currentProject().tracks[0].clips[0].transform).toBeUndefined();
+  });
+
+  it("blocks moving clips into AND out of a locked lane", () => {
+    lockedSetup();
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video" as const,
+          name: "Main",
+          locked: true,
+          clips: [
+            { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+        {
+          id: "trk-video-2",
+          type: "video" as const,
+          name: "B-roll",
+          clips: [
+            { id: "v2", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+      ],
+    });
+
+    // Into the locked lane.
+    useEditorStore.getState().moveClipToTrack("v2", "trk-video");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+    expect(currentProject().tracks.find((t) => t.id === "trk-video-2")!.clips).toHaveLength(1);
+
+    // Out of the locked lane.
+    useEditorStore.getState().moveClipToTrack("v1", "trk-video-2");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+    expect(currentProject().tracks.find((t) => t.id === "trk-video-2")!.clips).toHaveLength(1);
+  });
+
+  it("allows everything again once the lane is unlocked", () => {
+    lockedSetup();
+    useEditorStore.getState().toggleTrackLocked("trk-video");
+    useEditorStore.setState({ selectedClipId: "v1", selectedClipIds: ["v1"] });
+    useEditorStore.getState().deleteSelectedClips();
+    expect(currentProject().tracks[0].clips).toHaveLength(0);
   });
 });
 

@@ -15,6 +15,8 @@ import {
   moveClipToTrack,
   moveTrackWithinGroup,
   removeTrack,
+  renameTrack,
+  semanticTrackName,
 } from "@/lib/editor/timeline/TimelineOperations";
 import {
   getActiveClips,
@@ -45,11 +47,45 @@ function project(tracks: TimelineTrack[]): EditorProject {
 }
 
 describe("addTrack", () => {
-  it("names the first track of a type plainly and duplicates ordinally", () => {
+  it("names lanes by content role, not type+ordinal (Phase 0.3)", () => {
     const proj = project([track("video", "t1")]);
-    expect(addTrack(proj, "video").name).toBe("Video 2");
-    expect(addTrack(proj, "audio").name).toBe("Audio");
-    expect(proj.tracks.map((t) => t.name)).toEqual(["video", "Video 2", "Audio"]);
+    expect(addTrack(proj, "video").name).toBe("B-roll");
+    expect(addTrack(proj, "audio").name).toBe("Music");
+    expect(proj.tracks.map((t) => t.name)).toEqual(["video", "B-roll", "Music"]);
+  });
+});
+
+describe("semanticTrackName", () => {
+  it("walks Main → B-roll → Overlay for video lanes", () => {
+    expect(semanticTrackName("video", 0)).toBe("Main");
+    expect(semanticTrackName("video", 1)).toBe("B-roll");
+    expect(semanticTrackName("video", 2)).toBe("Overlay");
+    expect(semanticTrackName("video", 3)).toBe("Overlay 2");
+  });
+
+  it("never produces a 'Video N' label", () => {
+    for (let i = 0; i < 6; i++) {
+      expect(semanticTrackName("video", i)).not.toMatch(/^Video\b/);
+    }
+  });
+
+  it("names audio lanes Music, SFX, then numbered", () => {
+    expect(semanticTrackName("audio", 0)).toBe("Music");
+    expect(semanticTrackName("audio", 1)).toBe("SFX");
+    expect(semanticTrackName("audio", 2)).toBe("Audio 3");
+  });
+});
+
+describe("renameTrack", () => {
+  it("renames a track and ignores blank names / unknown ids", () => {
+    const proj = project([track("video", "t1")]);
+    expect(renameTrack(proj, "t1", "   ")).toBe(false);
+    expect(proj.tracks[0].name).toBe("video");
+    expect(renameTrack(proj, "nope", "x")).toBe(false);
+    expect(renameTrack(proj, "t1", "Intro")).toBe(true);
+    expect(proj.tracks[0].name).toBe("Intro");
+    // Same name is a no-op.
+    expect(renameTrack(proj, "t1", "Intro")).toBe(false);
   });
 });
 

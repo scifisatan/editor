@@ -336,25 +336,64 @@ export function addClipToTrackById(
 // ---------------------------------------------------------------------------
 
 const TRACK_LABELS: Record<EditorProject["tracks"][number]["type"], string> = {
-  video: "Video",
-  audio: "Audio",
+  video: "Main",
+  audio: "Music",
   caption: "Captions",
   text: "Text",
   hook: "Hook",
   cta: "CTA",
 };
 
-/** Creates a track of `type`, named with the next free ordinal
- *  ("Video", "Video 2", …). Returns the new track. */
+/**
+ * Content-based lane naming (Phase 0.3): the base video lane is "Main", a
+ * second video lane is "B-roll", further lanes are "Overlay" — audio lanes
+ * are "Music"/"SFX". No lane is ever labeled "Video N"; users can still
+ * rename any lane afterwards (see `renameTrack`).
+ */
+export function semanticTrackName(
+  type: EditorProject["tracks"][number]["type"],
+  ordinal: number,
+): string {
+  if (type === "video") {
+    if (ordinal === 0) return "Main";
+    if (ordinal === 1) return "B-roll";
+    return ordinal === 2 ? "Overlay" : `Overlay ${ordinal - 1}`;
+  }
+  if (type === "audio") {
+    if (ordinal === 0) return "Music";
+    if (ordinal === 1) return "SFX";
+    return `Audio ${ordinal + 1}`;
+  }
+  const base = TRACK_LABELS[type];
+  return ordinal === 0 ? base : `${base} ${ordinal + 1}`;
+}
+
+/** Creates a track of `type`, named after its content role ("Main",
+ *  "B-roll", "Overlay"…). Returns the new track. */
 export function addTrack(
   project: EditorProject,
   type: EditorProject["tracks"][number]["type"],
 ): TimelineTrack {
-  const sameType = project.tracks.filter((t) => t.type === type);
-  const name = sameType.length === 0 ? TRACK_LABELS[type] : `${TRACK_LABELS[type]} ${sameType.length + 1}`;
-  const track: TimelineTrack = { id: uid("trk-"), type, name, clips: [] };
+  const ordinal = project.tracks.filter((t) => t.type === type).length;
+  const track: TimelineTrack = {
+    id: uid("trk-"),
+    type,
+    name: semanticTrackName(type, ordinal),
+    clips: [],
+  };
   project.tracks.push(track);
   return track;
+}
+
+/** Renames a track (user edit, Phase 0.3). Whitespace-only names are ignored;
+ *  renaming to the same name is a no-op. Returns true when the name changed. */
+export function renameTrack(project: EditorProject, trackId: string, name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  const track = project.tracks.find((t) => t.id === trackId);
+  if (!track || track.name === trimmed) return false;
+  track.name = trimmed;
+  return true;
 }
 
 /** Removes a track and all its clips. Refuses to remove the last remaining
