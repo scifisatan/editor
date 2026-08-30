@@ -56,7 +56,23 @@ export default function MobileScrubber() {
   const isScrubbingRuler = useRef(false);
   const pointerStartPos = useRef<{ x: number; y: number } | null>(null);
   const trimDragRef = useRef<TrimDragState | null>(null);
-  const [, setTrimDrag] = useState<TrimDragState | null>(null);
+  /**
+   * Trim preview: local geometry shown while a trim handle is dragged.
+   * Mirrors the desktop TimelineTrackRow pattern — the drag updates only this
+   * preview and ONE `trimClip` command is committed on pointer-up. Committing
+   * per pointermove would flood the undo history (~60 commands/sec).
+   */
+  interface TrimPreview {
+    clipId: string;
+    startUs: number;
+    durationUs: number;
+  }
+  const trimPreviewRef = useRef<TrimPreview | null>(null);
+  const [trimPreview, setTrimPreviewState] = useState<TrimPreview | null>(null);
+  const setTrimPreview = (p: TrimPreview | null) => {
+    trimPreviewRef.current = p;
+    setTrimPreviewState(p);
+  };
   const [viewportW, setViewportW] = useState(0);
 
   const durationUs = projectDurationUs(project);
@@ -225,25 +241,24 @@ export default function MobileScrubber() {
       origDurationUs: clipDurationUs,
     };
     trimDragRef.current = drag;
-    setTrimDrag(drag);
+    setTrimPreview(null);
 
     const onMove = (ev: PointerEvent) => {
       const cur = trimDragRef.current;
       if (!cur) return;
-      const deltaSec = (ev.clientX - cur.startX) / pxPerSec;
-      const deltaUs = deltaSec * 1e6;
+      const deltaUs = ((ev.clientX - cur.startX) / pxPerSec) * 1e6;
 
       if (cur.side === "start") {
-        const minDurUs = 200_000;
+        const minDurUs = 100_000;
         const maxStartUs = cur.origStartUs + cur.origDurationUs - minDurUs;
         const newStartUs = Math.max(0, Math.min(maxStartUs, cur.origStartUs + deltaUs));
         const newDurUs = cur.origStartUs + cur.origDurationUs - newStartUs;
-        trimClip(cur.clipId, { newStartUs, newDurationUs: newDurUs });
+        setTrimPreview({ clipId: cur.clipId, startUs: newStartUs, durationUs: newDurUs });
         playbackController.seekTo(newStartUs);
       } else {
-        const minDurUs = 200_000;
+        const minDurUs = 100_000;
         const newDurUs = Math.max(minDurUs, cur.origDurationUs + deltaUs);
-        trimClip(cur.clipId, { newDurationUs: newDurUs });
+        setTrimPreview({ clipId: cur.clipId, startUs: cur.origStartUs, durationUs: newDurUs });
         playbackController.seekTo(cur.origStartUs + newDurUs);
       }
     };
@@ -251,8 +266,22 @@ export default function MobileScrubber() {
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      const cur = trimDragRef.current;
+      const preview = trimPreviewRef.current;
       trimDragRef.current = null;
-      setTrimDrag(null);
+      setTrimPreview(null);
+      // Commit the whole drag as ONE undoable command (preview-then-commit,
+      // same as the desktop timeline's row drag). A no-op drag (never moved)
+      // commits nothing, so it can't pollute history either.
+      if (!cur || !preview || preview.clipId !== cur.clipId) return;
+      if (cur.side === "start") {
+        trimClip(cur.clipId, {
+          newStartUs: preview.startUs,
+          newDurationUs: preview.durationUs,
+        });
+      } else {
+        trimClip(cur.clipId, { newDurationUs: preview.durationUs });
+      }
     };
 
     window.addEventListener("pointermove", onMove);
@@ -349,8 +378,13 @@ export default function MobileScrubber() {
               const asset = project.mediaAssets.find((a) => a.id === c.assetId);
               const label =
                 c.caption?.text ?? c.overlay?.text ?? asset?.name ?? theme.label;
-              const clipLeft = (c.startUs / 1e6) * pxPerSec;
-              const clipWidth = Math.max(12, (c.durationUs / 1e6) * pxPerSec - 2);
+              // While a trim handle is dragged, show the preview geometry —
+              // the store still holds the pre-drag values until pointer-up.
+              const preview = c.id === trimPreview?.clipId ? trimPreview : null;
+              const shownStartUs = preview?.startUs ?? c.startUs;
+              const shownDurationUs = preview?.durationUs ?? c.durationUs;
+              const clipLeft = (shownStartUs / 1e6) * pxPerSec;
+              const clipWidth = Math.max(12, (shownDurationUs / 1e6) * pxPerSec - 2);
               const topY = yOf[info.row] ?? 18;
 
               return (

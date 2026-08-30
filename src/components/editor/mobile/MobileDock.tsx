@@ -65,6 +65,25 @@ export default function MobileDock() {
       {isClipSelected ? (
         /* ==================== CLIP CONTEXTUAL MODE ==================== */
         <div className="no-scrollbar flex items-center justify-between gap-1 overflow-x-auto px-2 py-1.5">
+          {/* Playback. The preview's transport pill is hidden below the `sm`
+              breakpoint, so clip mode carries its own play control — without
+              this, selecting a clip removes every discoverable play/pause. */}
+          <button
+            type="button"
+            onClick={() => playbackController.toggle()}
+            disabled={isEmpty}
+            aria-label={isPlaying ? "Pause" : "Play"}
+            className={cx(
+              "mr-1 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl",
+              "bg-primary text-primary-foreground transition-colors duration-(--dur-1)",
+              "hover:bg-primary-hover active:bg-primary-press",
+              "disabled:pointer-events-none disabled:opacity-40",
+              !isPlaying && "pl-0.5",
+            )}
+          >
+            {isPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
+          </button>
+
           {/* Split at playhead */}
           <DockButton
             label="Split"

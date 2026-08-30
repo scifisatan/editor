@@ -1,6 +1,13 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  // The Next.js devtools indicator's drag handler calls releasePointerCapture
+  // on a stale pointer id and throws NotFoundError into the console (upstream
+  // bug, unguarded release after implicit capture loss under HMR). The editor
+  // recompiles frequently, so this fires often. The dev overlay itself (error
+  // reporting, route info on /_next) still works — only the draggable corner
+  // button is disabled. Remove this line to get the indicator back.
+  devIndicators: false,
   allowedDevOrigins: [
     "localhost",
     "127.0.0.1",

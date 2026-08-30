@@ -436,7 +436,7 @@ export default function Editor() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-7 left-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-line bg-popover px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
+            className="fixed bottom-32 left-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-line bg-popover px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise sm:bottom-7"
           >
             <IconInfo size={15} className="shrink-0 text-primary" />
             {toastMessage}
