@@ -8,6 +8,7 @@ import { renderProject } from "@/lib/render/Compositor";
 import { hitTestMediaClipAtPoint } from "@/lib/render/previewGeometry";
 import TransformGizmo from "./TransformGizmo";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { recordPerformance } from "@/lib/performance/devTrace";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
   IconFilm,
@@ -89,6 +90,7 @@ export default function VideoPreview() {
     const drawFrame = async (project: EditorProject, timeUs: number) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
+      const startedAt = performance.now();
       const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) return;
 
@@ -98,6 +100,7 @@ export default function VideoPreview() {
           return MediaEngine.requestFrame(assetId, sourceTimeUs);
         },
       });
+      recordPerformance("preview-render", performance.now() - startedAt);
     };
 
     const pump = async () => {
@@ -107,7 +110,9 @@ export default function VideoPreview() {
         while (queuedUs !== null) {
           const timeUs = queuedUs;
           queuedUs = null;
+          const startedAt = performance.now();
           await drawFrame(useEditorStore.getState().project, timeUs);
+          recordPerformance("preview-latency", performance.now() - startedAt);
         }
       } catch (err) {
         console.warn("[preview] render error", err);
@@ -218,8 +223,7 @@ export default function VideoPreview() {
                 Nothing on the timeline yet
               </span>
               <span className="max-w-56 text-2xs leading-relaxed text-ink-faint">
-                Import a clip from the Media panel, then add it to the timeline
-                to see it here.
+                Import a clip from the Media panel, then add it to the timeline to see it here.
               </span>
             </div>
           )}
