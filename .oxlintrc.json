@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "env": { "browser": true, "es2022": true },
+  "plugins": ["react", "typescript", "import"],
+  "rules": {
+    "react/jsx-no-target-blank": "error",
+    "typescript/no-explicit-any": "warn"
+  },
+  "ignorePatterns": ["dist/**", "coverage/**", "node_modules/**"]
+}

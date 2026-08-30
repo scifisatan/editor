@@ -296,7 +296,6 @@ function AssetCard({
         {/* Thumbnail — fixed height, no matter the source aspect ratio. */}
         <span className="relative flex h-[72px] w-full items-center justify-center overflow-hidden rounded-lg bg-sunken ring-1 ring-inset ring-line-subtle transition-shadow duration-(--dur-1) group-hover/card:ring-line-strong">
           {thumb ? (
-            // eslint-disable-next-line @next/next/no-img-element
             <img
               src={thumb}
               alt=""

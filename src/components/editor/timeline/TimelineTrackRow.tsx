@@ -409,7 +409,6 @@ export default function TimelineTrackRow({
             {track.type === "video" && thumbs && thumbs.length > 0 ? (
               <div className="pointer-events-none absolute inset-0 top-[2px] flex opacity-85">
                 {Array.from({ length: Math.ceil(width / 64) }).map((_, i) => (
-                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     key={i}
                     src={thumbs[i % thumbs.length]}

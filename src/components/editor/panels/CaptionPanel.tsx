@@ -43,8 +43,7 @@ export default function CaptionPanel() {
 
       {captionMockNotice && (
         <Notice tone="warn" icon={<IconAlert size={13} />}>
-          Mock transcription is active (no <code className="font-mono">OPENAI_API_KEY</code>{" "}
-          configured). Segment timings are simulated — edit any caption below to make it
+          Mock transcription is active in this client-only build. Segment timings are simulated — edit any caption below to make it
           yours.
         </Notice>
       )}

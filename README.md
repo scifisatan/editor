@@ -1,7 +1,7 @@
 # Reelcut — Browser-native Short-form Video Editor
 
 A production-quality, browser-based editor for TikTok / Reels / Shorts-style
-UGC videos. Built with **Next.js + TypeScript + Tailwind + Zustand**, decoded
+UGC videos. Built with **Vite + React + TypeScript + Tailwind + Zustand**, decoded
 and encoded entirely with the **WebCodecs API** and muxed with
 [mediabunny](https://github.com/Vanilagy/mediabunny) — no FFmpeg in the
 rendering path.
@@ -17,13 +17,12 @@ rendering path.
   (Main / B-roll / Overlay, double-click to rename), empty lanes hidden,
   drag-to-move clips with snapping, trim handles, split at playhead,
   delete, zoomable ruler, draggable playhead, undo/redo via command pattern.
-- **Captions** — transcription through an abstracted provider (mock by
-  default; OpenAI Whisper when `OPENAI_API_KEY` is set). Word-level timestamps
+- **Captions** — transcription through an abstracted browser-local mock provider. Word-level timestamps
   power highlight/karaoke/pop styles. 7 presets: Minimal, Bold, Highlight,
   Box, Karaoke, Pop, Hormozi — each previewed live on canvas. Captions appear
   as editable clips on a caption track (edit text/timing, merge, split).
-- **AI Hooks & CTAs** — abstracted `ContentGenerationProvider` backed by
-  `/api/ai` (curated mock generator, optional OpenAI). Selecting a suggestion
+- **AI Hooks & CTAs** — abstracted `ContentGenerationProvider` backed by a
+  curated browser-local mock generator. Selecting a suggestion
   adds a text overlay clip to the Hook track (0–3s) or the CTA track
   (last 3s of the project).
 - **Export** — real client-side render+encode in a Web Worker:
@@ -35,11 +34,7 @@ rendering path.
 
 ```
 src/
-├── app/
-│   ├── editor/page.tsx          # Editor entry (client-only)
-│   └── api/
-│       ├── ai/route.ts           # Hooks/CTAs — mock + optional OpenAI
-│       └── transcribe/route.ts   # Transcription — mock + optional Whisper
+├── main.tsx                     # Vite SPA entry
 ├── components/editor/
 │   ├── Editor.tsx                # Layout shell + shortcuts
 │   ├── EditorHeader.tsx          # Project name, aspect ratio, undo/redo, export
@@ -85,10 +80,10 @@ filmstrips and waveforms, so a reload restores the full session.
 
 ## AI providers
 
-| Capability | Default (no config) | With `OPENAI_API_KEY` |
-|---|---|---|
-| Transcription | Deterministic mock transcript with word timings | Whisper (`whisper-1`, verbose word timestamps) |
-| Hooks / CTAs | Contextual mock suggestions seeded from transcript keywords | GPT-4o-mini JSON generation |
+| Capability | Static SPA behavior |
+|---|---|
+| Transcription | Deterministic local mock transcript with word timings |
+| Hooks / CTAs | Contextual local mock suggestions seeded from transcript keywords |
 
 ## Codec strategy
 
@@ -117,5 +112,12 @@ current feature relies on it.
 
 ```bash
 npm install
-npm run dev     # http://localhost:3000/editor
+npm run dev     # http://localhost:5173/editor
 ```
+
+## Performance profiling
+
+In development, open the browser console and run `reelcutPerf.report()` after
+scrubbing, dragging a clip, or previewing media. It reports recent React commit
+times, scrub-to-visual latency, preview render time, preview latency, and long
+tasks. Run `reelcutPerf.reset()` before each scenario to collect a clean sample.
