@@ -59,6 +59,21 @@ import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
 import { projectRepository } from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
+import {
+  assetImportCompleted,
+  assetImportFailed,
+  assetImportStarted,
+  captionsMerged,
+  clipAdded,
+  clipDeleted,
+  clipSplit,
+  filterApplied,
+  registerProjectProvider,
+  startEditorSession,
+  textAdded,
+  transitionSet,
+} from "../telemetry";
+
 
 /** Which panel the mobile bottom sheet is showing (null = closed). */
 export type MobileSheetPanel =
@@ -367,6 +382,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
    mobileSheetPanel: null,
 
   async initialize() {
+    // Editor session telemetry — one session per page load, ended on
+    // pagehide/backgrounding (see telemetry/session.ts).
+    startEditorSession(get().project);
+    registerProjectProvider(() => get().project);
     try {
       const lastId = await projectRepository.getLastProjectId();
       if (lastId) {
@@ -499,9 +518,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     );
     const imported: MediaAsset[] = [];
     for (const file of files) {
+      const importStartedMs = performance.now();
+      assetImportStarted(file);
       try {
         const asset = await mediaLibrary.importFile(file);
         imported.push(asset);
+        assetImportCompleted(asset, performance.now() - importStartedMs);
 
         get().execute({
           label: `Import ${file.name}`,
@@ -519,6 +541,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         // Background enrichment: filmstrip/thumbnail + waveform.
         void enrichAsset(asset, set, get);
       } catch (err) {
+        assetImportFailed(file, err, performance.now() - importStartedMs);
         console.error("[import] failed", file.name, err);
         get().showToast(
           err instanceof Error ? err.message : `Couldn't import ${file.name}`,
@@ -589,6 +612,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (newClipId) {
       set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
     }
+    clipAdded(asset.type, "panel");
     if (placedStartUs >= prevDurationUs && placedStartUs > playheadUs) {
       playbackController.seekTo(placedStartUs);
     }
@@ -661,6 +685,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (newClipId) {
       set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
     }
+    clipAdded(asset.type, "lane-drop");
   },
 
   dropAssetToNewTrack(assetId, startUs) {
@@ -728,6 +753,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (newClipId) {
       set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
     }
+    clipAdded(asset.type, "canvas-drop-new-lane");
   },
 
   removeAsset(assetId) {
@@ -767,6 +793,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         splitClipAt(draft, selectedClipId, playheadUs);
       },
     });
+    clipSplit();
   },
 
   deleteClipById(clipId) {
@@ -780,6 +807,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         opDeleteClip(draft, clipId);
       },
     });
+    clipDeleted(1);
     if (get().selectedClipId === clipId) set({ selectedClipId: null });
     set({ selectedClipIds: get().selectedClipIds.filter((id) => id !== clipId) });
   },
@@ -805,6 +833,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       },
     });
     const skipped = ids.filter((id) => !idSet.has(id));
+    clipDeleted(deletable.length, skipped.length);
     set(
       skipped.length > 0
         ? { selectedClipIds: skipped, selectedClipId: skipped[0] }
@@ -834,6 +863,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   mergeSelectedCaptions(clipAId, clipBId) {
     if (!canMergeCaptions(get().project, clipAId, clipBId)) return;
+    captionsMerged();
     get().execute({
       label: "Merge captions",
       apply(draft) {
@@ -946,6 +976,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setClipFilterPreset(clipId, presetId, intensity) {
     if (trackOfClip(get().project, clipId)?.locked) return;
+    filterApplied(presetId === "none" ? null : presetId);
     get().execute({
       label: presetId === "none" ? "Remove filter" : "Apply filter",
       coalesceKey: `filter:${clipId}`,
@@ -979,6 +1010,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   upsertTransition(trackId, afterClipId, patch) {
+    // `created` distinguishes transition_added from transition_updated.
+    const existing = get()
+      .project.tracks.find((tr) => tr.id === trackId)
+      ?.transitions?.find((tr) => tr.afterClipId === afterClipId);
+    transitionSet(patch.type ?? existing?.type, !existing);
     get().execute({
       label: "Set transition",
       coalesceKey: `transition:${trackId}:${afterClipId}`,
@@ -1393,6 +1429,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   addHook(text) {
+    textAdded("hook");
     get().execute({
       label: "Add hook",
       apply(draft) {
@@ -1408,6 +1445,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   addCta(text) {
+    textAdded("cta");
     get().execute({
       label: "Add CTA",
       apply(draft) {

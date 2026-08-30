@@ -19,6 +19,7 @@ import {
 } from "@/lib/editor/timeline/TimelineSnapping";
 import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
 import ClipTransitionControl from "./ClipTransitionControl";
+import { dragEnded } from "@/lib/telemetry";
 import { cx } from "@/components/ui";
 import { IconVolumeMute, IconLock } from "@/components/icons";
 
@@ -135,6 +136,10 @@ export default function TimelineTrackRow({
     };
     dragRef.current = state;
     setDrag(state);
+    // Gesture-level telemetry: ONE drag_ended event per gesture with
+    // duration/distance — never per-pointermove noise.
+    const dragStartedMs = performance.now();
+    let lastClientX = e.clientX;
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
 
     /** Resolves the lane under the pointer during a move drag. */
@@ -147,6 +152,7 @@ export default function TimelineTrackRow({
     const onMove = (ev: PointerEvent) => {
       const cur = dragRef.current;
       if (!cur) return;
+      lastClientX = ev.clientX;
       bypass = ev.altKey;
       const deltaUs = Math.round((ev.clientX - cur.startX) / pxPerUs);
       let nextStart = cur.origStartUs;
@@ -237,6 +243,18 @@ export default function TimelineTrackRow({
       store.setTimelineDragPreview(null);
       store.setActiveSnap(null);
       if (!cur) return;
+      // Gesture summary — fired whether or not the drag changed anything so
+      // failure analytics can see aborted gestures (attempted but uncommitted).
+      dragEnded({
+        mode: cur.mode,
+        duration_ms: Math.round(performance.now() - dragStartedMs),
+        distance_px: Math.round(lastClientX - cur.startX),
+        cross_track: cur.hoverTrackId !== null,
+        committed:
+          cur.previewStartUs !== cur.origStartUs ||
+          cur.previewDurationUs !== cur.origDurationUs ||
+          cur.hoverTrackId !== null,
+      });
       if (cur.mode === "move") {
         if (cur.hoverTrackId) {
           // Cross-lane drop — retiming rides along in the same command.

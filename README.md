@@ -121,3 +121,61 @@ In development, open the browser console and run `reelcutPerf.report()` after
 scrubbing, dragging a clip, or previewing media. It reports recent React commit
 times, scrub-to-visual latency, preview render time, preview latency, and long
 tasks. Run `reelcutPerf.reset()` before each scenario to collect a clean sample.
+
+## Observability (telemetry)
+
+Three layers, one module (`src/lib/telemetry/`), shipped on **PostHog +
+Sentry** plus locally-aggregated performance events:
+
+1. **Usage analytics** — typed product events on PostHog: `editor_session_started/ended`,
+   `asset_import_started/completed/failed`, `clip_added/deleted/split`,
+   `text_added`, `transition_added`, `filter_applied`, `drag_ended`,
+   `export_started/completed/failed/cancelled`.
+2. **Performance telemetry** — frame times are sampled via rAF deltas during
+   scrub and playback gestures and aggregated **locally** into ONE summary
+   event per gesture (`scrub_ended` / `playback_ended`: frames, dropped
+   frames, avg/p50/p95/max frame time, `smooth`/`degraded`/`poor` bucket).
+   Per-frame or per-mousemove events are never sent. Sentry's browser
+   tracing adds transaction-level spans on top.
+3. **Failure telemetry** — `window.onerror` / `unhandledrejection` capture,
+   `captureError()` delivering to **Sentry (stack traces, tags) AND PostHog
+   (exception counts)**, MediaError codes on import failure, and export
+   failures with the failing stage and error message.
+
+Every event carries an `editor_session_id`, the `project_id`, and a
+**project-complexity** model (assets by type/size, layers, clips, captions,
+transitions, filters, max resolution, fps) so performance and failures can be
+correlated with project size (e.g. "scrubbing degrades above N layers"). The
+session/project ids are mirrored onto Sentry tags, so a Sentry exception can
+be joined with the PostHog session and its replay.
+
+### Configuration
+
+```bash
+# .env.local
+VITE_POSTHOG_KEY=phc_...            # absent → PostHog is a full no-op
+VITE_POSTHOG_HOST=/ingest           # reverse-proxy path (see below)
+VITE_POSTHOG_REPLAY=true            # opt-in session replay
+VITE_SENTRY_DSN=https://...ingest.us.sentry.io/...   # absent → Sentry no-op
+VITE_SENTRY_TRACES_SAMPLE_RATE=1.0  # Sentry transaction sample rate
+```
+
+### Ad-blocker survival (the `/ingest` reverse proxy)
+
+Analytics domains are on every ad blocker's filter list, and `net::
+ERR_BLOCKED_BY_CLIENT` means the browser itself dropped a PostHog request.
+Bypass it by routing PostHog through the app's own origin:
+
+- **Production** — `vercel.json` rewrites `/ingest/*` → `https://us.i.posthog.com/*`
+- **Dev** — `vite.config.ts` `server.proxy` mirrors the same rewrite
+
+With `VITE_POSTHOG_HOST=/ingest`, posthog-js talks to same-origin `/ingest/…`
+URLs, which blockers don't touch. Sentry is left direct — it's not on
+blocklists. (PostHog itself recommends this setup for Vercel.)
+
+With no keys, posthog-js and @sentry/react are dead-code-eliminated from the
+build (zero bundle cost); with keys they load as lazy chunks after first
+paint. Autocapture is disabled by design — the editor uses a purpose-built
+event model. In dev, `reelcutTelemetry.recent()` inspects the last 50
+captured events; unit tests exercise the module in its no-op mode.
+
