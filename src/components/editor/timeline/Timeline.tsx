@@ -336,7 +336,7 @@ export default function Timeline({ height }: { height: number }) {
   return (
     <section
       aria-label="Timeline"
-      className="z-10 flex shrink-0 flex-col border-t border-line-subtle bg-surface-1"
+      className="z-10 flex shrink-0 select-none flex-col border-t border-line-subtle bg-surface-1"
       style={{ height }}
     >
       {/* ------------------------------------------------------------ toolbar */}
@@ -760,7 +760,12 @@ function NewLaneDropZone({
         // existing clip, which cannot see HTML5 drag events at all.
         data-new-lane-zone=""
         onDragOver={(e) => {
-          if (!e.dataTransfer.types.includes("text/x-asset-id")) return;
+          // "Files" is what a drag from the desktop carries. Rejecting it here
+          // was the bug: the empty state says "Drag media here to start your
+          // edit", and to a first-time user that means the file on their
+          // desktop -- they have no library yet, because it is empty.
+          const kind = e.dataTransfer.types;
+          if (!kind.includes("text/x-asset-id") && !kind.includes("Files")) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           setHover(true);
@@ -784,11 +789,18 @@ function NewLaneDropZone({
         onDrop={(e) => {
           setHover(false);
           useEditorStore.getState().setPhantomLane(null);
+          const rect = e.currentTarget.getBoundingClientRect();
+          const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
+          if (e.dataTransfer.files.length > 0) {
+            e.preventDefault();
+            void useEditorStore
+              .getState()
+              .importFilesToTimeline(e.dataTransfer.files, { startUs: us });
+            return;
+          }
           const assetId = e.dataTransfer.getData("text/x-asset-id");
           if (!assetId) return;
           e.preventDefault();
-          const rect = e.currentTarget.getBoundingClientRect();
-          const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
           useEditorStore.getState().dropAssetToNewTrack(assetId, us);
         }}
       >

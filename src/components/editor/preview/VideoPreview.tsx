@@ -186,7 +186,7 @@ export default function VideoPreview() {
   );
 
   return (
-    <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-2 sm:gap-4 p-2 sm:p-5">
+    <div className="stage-backdrop relative flex min-h-0 flex-1 select-none flex-col items-center justify-center gap-2 sm:gap-4 p-2 sm:p-5">
       {/* Stage */}
       <div
         ref={frameRef}

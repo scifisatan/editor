@@ -87,19 +87,40 @@ Finding 21 moved into Move 2 — the phantom lane resolved it as a side effect.
 
 ---
 
-## Unscheduled
+## Move 3 · trust, forgiveness, first run — DONE
 
-Real, but not yet slotted into a move.
+Two commits. 268 tests pass (was 258). New invariants: `INV-HIST-005`,
+`INV-PERSIST-001`.
 
 | # | Issue | Status | Verified by |
 |---|---|---|---|
-| 07 | Autosave is invisible (900ms debounce, no save state) and nothing guards the tab — no `beforeunload` anywhere | todo | unit + browser |
-| 12 | `showToast` is a single-slot string, so destructive actions can't offer Undo; mobile's only undo is a header icon opposite the thumb that pressed Delete | todo | unit |
-| 10 | Files dropped on the timeline are rejected — only `text/x-asset-id` is accepted, though the empty state says "drag media here" | todo | browser |
-| 14 | No import progress for large or many files; the Import button doesn't even go busy | todo | browser |
+| 07 | Autosave invisible, no `beforeunload` — closing within 900ms of an edit lost it silently | **done** | unit (state) · browser ⚠️ (guard) |
+| 12 | `showToast` was a single-slot string, so destructive actions offered no Undo | **done** | unit — `INV-HIST-005` |
+| 10 | Files dropped on the timeline were rejected, though the empty state invites exactly that | **done** | unit |
+| 22 | `select-none` on the app root made the export error uncopyable | **done** | rung 0 |
+
+**Undo is guarded against staleness.** The toast action captures `past.length`
+and refuses once history has moved on — otherwise a toast left on screen
+reverts whatever you did next.
+
+**`isExporting` was dead state**, declared and never set. The export dialog now
+mirrors its phase into it, which is what gives the unload guard something real
+to read.
+
+**Multi-file drops** create one lane per kind with clips end to end, not one
+lane per file.
+
+---
+
+## Remaining
+
+| # | Issue | Status | Verified by |
+|---|---|---|---|
+| 14 | No import progress for large or many files; the Import button doesn't even go busy | todo | unit (state) · browser (UI) |
 | 20 | Empty-lane drag doesn't scrub — one seek, then nothing, and no `beginScrub` lifecycle | todo | browser |
-| 22 | `select-none` on the app root makes the export error message uncopyable | todo | browser |
 | 23 | Fixed track heights, no lane collapse — six lanes don't fit on a 13" screen | todo | browser |
+
+Plus the six in Move 3 · needs the browser tier, above.
 
 ---
 

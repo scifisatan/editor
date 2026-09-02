@@ -411,7 +411,7 @@ export default function MobileScrubber() {
   const scrubberHeight = Math.min(185, Math.max(80, totalH));
 
   return (
-    <div className="relative flex flex-col">
+    <div className="relative flex select-none flex-col">
       {/* Top Scrubber Toolbar: Snapping toggle & Timecode */}
       <div className="flex h-7 shrink-0 items-center justify-between px-1 pb-1 text-2xs">
         <div className="flex items-center gap-1.5">

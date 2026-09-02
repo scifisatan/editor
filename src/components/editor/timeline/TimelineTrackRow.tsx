@@ -441,7 +441,10 @@ export default function TimelineTrackRow({
       onDragOver={(e) => {
         // Accept asset drags from the Media panel (video/image lanes only —
         // audio assets are rejected in the store action with a toast).
-        if (track.type === "video" && !track.locked && e.dataTransfer.types.includes("text/x-asset-id")) {
+        const kind = e.dataTransfer.types;
+        const carriesMedia =
+          kind.includes("text/x-asset-id") || kind.includes("Files");
+        if (track.type === "video" && !track.locked && carriesMedia) {
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           // Landing ON a clip means "overlay this", and the store has always
@@ -467,11 +470,22 @@ export default function TimelineTrackRow({
       onDragLeave={() => useEditorStore.getState().setPhantomLane(null)}
       onDrop={(e) => {
         useEditorStore.getState().setPhantomLane(null);
-        const assetId = e.dataTransfer.getData("text/x-asset-id");
-        if (!assetId || track.type !== "video" || track.locked) return;
-        e.preventDefault();
+        if (track.type !== "video" || track.locked) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
+        if (e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          void useEditorStore
+            .getState()
+            .importFilesToTimeline(e.dataTransfer.files, {
+              trackId: track.id,
+              startUs: us,
+            });
+          return;
+        }
+        const assetId = e.dataTransfer.getData("text/x-asset-id");
+        if (!assetId) return;
+        e.preventDefault();
         useEditorStore.getState().dropAssetToTrack(assetId, track.id, us);
       }}
     >

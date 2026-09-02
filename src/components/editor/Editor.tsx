@@ -367,7 +367,11 @@ export default function Editor() {
     // delay budget: the first costs 400ms, neighbours open instantly while the
     // group stays "warm". Per-tooltip timers made scanning a toolbar feel slow.
     <TooltipProvider delay={400} closeDelay={80}>
-      <div className="flex h-[100svh] w-screen flex-col overflow-hidden bg-bg text-ink select-none">
+      {/* `select-none` is scoped to the drag surfaces (timeline, scrubber,
+          preview stage) rather than sitting here on the shell. On the root it
+          also made the export dialog's error message uncopyable — precisely
+          when a user is already frustrated and trying to help themselves. */}
+      <div className="flex h-[100svh] w-screen flex-col overflow-hidden bg-bg text-ink">
         {!browserSupported && (
           <div
             role="alert"

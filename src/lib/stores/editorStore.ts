@@ -247,6 +247,12 @@ export interface EditorStore extends EditorUIState {
   /** Adds an asset to the timeline: at the playhead when it fits without
    *  overlapping, otherwise the next free gap / end of the lane. */
   addAssetToTimeline(assetId: string): void;
+  /** Imports dropped FILES and places them, which is what dropping a file on
+   *  the timeline plainly means. */
+  importFilesToTimeline(
+    files: FileList | File[],
+    target: { trackId?: string; startUs: number },
+  ): Promise<void>;
   /** Drops an asset onto a specific track row at a timeline position
    *  (drag-and-drop from the Media panel). Landing directly ON an existing
    *  clip routes to a NEW lane (overlay/B-roll intent) instead of nudging. */
@@ -667,6 +673,55 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       }
     }
     return imported;
+  },
+
+  async importFilesToTimeline(files, target) {
+    const assets = await get().importFiles(files);
+    if (assets.length === 0) return;
+    const startUs = Math.max(0, Math.round(target.startUs));
+
+    // Onto an existing lane: reuse the single-asset path, which already knows
+    // about lane compatibility, overlay intent and gap-finding. Each asset
+    // asks for the same spot and `findFreeStartUs` lays them out in sequence.
+    if (target.trackId) {
+      for (const asset of assets) {
+        get().dropAssetToTrack(asset.id, target.trackId, startUs);
+      }
+      return;
+    }
+
+    // Onto empty canvas: ONE new lane per kind, clips end to end, one command.
+    // Looping `dropAssetToNewTrack` would give three files three layers.
+    const video = assets.filter((a) => a.type !== "audio");
+    const audio = assets.filter((a) => a.type === "audio");
+    get().execute({
+      label: assets.length > 1 ? `Add ${assets.length} clips` : "Add clip",
+      apply(draft) {
+        for (const [kind, group] of [
+          ["video", video],
+          ["audio", audio],
+        ] as const) {
+          if (group.length === 0) continue;
+          const track = opAddTrack(draft, kind);
+          let cursorUs = startUs;
+          for (const asset of group) {
+            const durationUs =
+              asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US;
+            addClipToTrackById(draft, track.id, {
+              startUs: cursorUs,
+              durationUs,
+              sourceStartUs: 0,
+              // Stills have no intrinsic length: omit sourceDurationUs so
+              // trim-end can extend them arbitrarily.
+              sourceDurationUs:
+                asset.type === "image" ? undefined : asset.metadata.durationUs,
+              assetId: asset.id,
+            });
+            cursorUs += durationUs;
+          }
+        }
+      },
+    });
   },
 
   addAssetToTimeline(assetId) {

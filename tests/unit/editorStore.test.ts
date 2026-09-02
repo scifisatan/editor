@@ -158,6 +158,69 @@ describe("undo/redo history", () => {
   });
 });
 
+describe("dropping files on the timeline imports AND places them", () => {
+  const file = (name: string, type = "video/mp4") =>
+    new File([new Uint8Array([1])], name, { type });
+
+  function lanesOfType(type: string) {
+    return currentProject().tracks.filter((t) => t.type === type);
+  }
+
+  it("lays several files end to end on ONE new lane, not one lane each", async () => {
+    const before = lanesOfType("video").length;
+
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("a.mp4"), file("b.mp4"), file("c.mp4")], {
+        startUs: 0,
+      });
+
+    expect(lanesOfType("video")).toHaveLength(before + 1);
+    const lane = lanesOfType("video").at(-1)!;
+    expect(lane.clips).toHaveLength(3);
+    // End to end: the mock reports 1s per asset.
+    expect(lane.clips.map((c) => c.startUs)).toEqual([0, 1e6, 2e6]);
+  });
+
+  it("separates audio onto its own lane", async () => {
+    const videoBefore = lanesOfType("video").length;
+    const audioBefore = lanesOfType("audio").length;
+
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("shot.mp4"), file("music.mp3", "audio/mpeg")], {
+        startUs: 0,
+      });
+
+    expect(lanesOfType("video")).toHaveLength(videoBefore + 1);
+    expect(lanesOfType("audio")).toHaveLength(audioBefore + 1);
+  });
+
+  it("places onto an existing lane without creating one", async () => {
+    const before = lanesOfType("video").length;
+
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("a.mp4")], {
+        trackId: "trk-video",
+        startUs: 0,
+      });
+
+    expect(lanesOfType("video")).toHaveLength(before);
+    expect(
+      currentProject().tracks.find((t) => t.id === "trk-video")!.clips.length,
+    ).toBeGreaterThan(1);
+  });
+
+  it("does nothing when every dropped file is rejected", async () => {
+    const before = currentProject().tracks.length;
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("notes.txt", "text/plain")], { startUs: 0 });
+    expect(currentProject().tracks).toHaveLength(before);
+  });
+});
+
 describe("destructive actions offer their own undo (INV-HIST-005)", () => {
   const clipIds = () =>
     currentProject().tracks.flatMap((t) => t.clips.map((c) => c.id));
