@@ -217,6 +217,19 @@ somewhere else, that copy is a bug: replace it with the ID.
   and worker termination are all explicit. Nothing relies on GC.
 - **Symptom:** Memory climbs across a session until the tab is killed.
 
+### INV-PERSIST-001 — Unsaved work is visible, and blocks the tab closing
+- **Tier:** review ⚠️ · **Owner:** `editorStore.scheduleAutosave`,
+  `EditorHeader.SaveIndicator`, `Editor.tsx` (`beforeunload`), `ExportDialog`
+  (`isExporting`)
+- **Enforced by:** — (the guard itself needs the browser tier; `PLAN-P0-4`)
+- **Statement:** `saveState` covers the 900ms debounce window as well as the
+  write, because during it the edit is real and unsaved. `beforeunload` refuses
+  while `saveState` is `saving`/`error` or an export is running.
+- **Symptom:** closing the tab within 900ms of the last edit lost it with no
+  warning. Nothing rendered save state at all, and a failed write — quota
+  exceeded is the realistic one — was only `console.warn`ed. For an editor with
+  no account and no cloud, "is my work safe?" is the whole trust question.
+
 ### INV-RES-004 — Media outlives every history state that can reach it
 - **Tier:** unit · **Owner:** `lib/stores/editorStore.ts`
   (`releaseUnreachableAssets`), `lib/editor/services/mediaLibrary.ts`,
@@ -267,6 +280,25 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Statement:** Back-to-back commands sharing a `coalesceKey` collapse into one
   history entry. Discrete actions omit the key.
 - **Symptom:** Typing a 40-character caption creates 40 undo steps.
+
+### INV-HIST-005 — A destructive action says so, and offers the way back
+- **Tier:** unit · **Owner:** `editorStore` (`showToast`, `undoAction`,
+  `deleteSelectedClips`, `deleteClipById`, `removeAsset`,
+  `removeTimelineTrack`), `Editor.tsx` toast stack
+- **Enforced by:** `tests/unit/editorStore.test.ts`
+- **Statement:** Anything that makes content disappear raises a toast carrying
+  an **Undo** action. The action captures `past.length` at the time it is
+  created and refuses to fire once history has moved on. Toasts are a queue of
+  at most three, cleared whenever the project is replaced.
+- **Symptom:** `showToast` took a bare string and the shell rendered one
+  non-interactive div, so a delete offered nothing. On desktop ⌘Z covered it;
+  on mobile the only undo is a 15px header icon diagonally opposite the thumb
+  that just pressed Delete in the dock, so a one-handed user had to re-grip the
+  phone to take back an accident. `removeAsset` additionally never said how
+  many clips it was about to take with it.
+- **Why the depth check:** without it a stale toast is a trap — delete a clip,
+  make two more edits, press the Undo still on screen, and you revert the
+  wrong thing.
 
 ### INV-HIST-004 — Failed operations do not corrupt the stacks
 - **Tier:** unit · **Owner:** `commandHistory.ts`

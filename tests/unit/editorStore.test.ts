@@ -158,6 +158,75 @@ describe("undo/redo history", () => {
   });
 });
 
+describe("destructive actions offer their own undo (INV-HIST-005)", () => {
+  const clipIds = () =>
+    currentProject().tracks.flatMap((t) => t.clips.map((c) => c.id));
+
+  it("queues toasts instead of replacing them", () => {
+    useEditorStore.getState().showToast("first");
+    useEditorStore.getState().showToast("second");
+    expect(useEditorStore.getState().toasts.map((t) => t.message)).toEqual([
+      "first",
+      "second",
+    ]);
+  });
+
+  it("keeps the three newest, dropping the oldest", () => {
+    for (const m of ["a", "b", "c", "d"]) useEditorStore.getState().showToast(m);
+    expect(useEditorStore.getState().toasts.map((t) => t.message)).toEqual([
+      "b",
+      "c",
+      "d",
+    ]);
+  });
+
+  it("shows two identical messages as two toasts", () => {
+    // The old timer keyed on message identity, so the second one's dismissal
+    // cleared the first early and the pair read as a single event.
+    useEditorStore.getState().showToast("Unlock the track to edit its clips.");
+    useEditorStore.getState().showToast("Unlock the track to edit its clips.");
+    expect(useEditorStore.getState().toasts).toHaveLength(2);
+  });
+
+  it("offers an Undo that restores a deleted clip", () => {
+    useEditorStore.getState().setSelectedClip("v1");
+    useEditorStore.getState().deleteSelectedClips();
+    expect(clipIds()).not.toContain("v1");
+
+    const toast = useEditorStore.getState().toasts.at(-1)!;
+    expect(toast.action?.label).toBe("Undo");
+
+    toast.action!.run();
+    expect(clipIds()).toContain("v1");
+  });
+
+  it("refuses a stale Undo once history has moved on", () => {
+    useEditorStore.getState().setSelectedClip("v1");
+    useEditorStore.getState().deleteSelectedClips();
+    const toast = useEditorStore.getState().toasts.at(-1)!;
+
+    // The user carries on editing; the toast is still on screen.
+    useEditorStore.getState().execute({
+      label: "later edit",
+      apply: (d) => void (d.name = "renamed"),
+    });
+
+    toast.action!.run();
+
+    // Firing it would have reverted the rename, not the delete.
+    expect(currentProject().name).toBe("renamed");
+    expect(clipIds()).not.toContain("v1");
+  });
+
+  it("names the blast radius when an asset is still in use", () => {
+    // trk-video's only clip references asset-1 (see the shared beforeEach).
+    useEditorStore.getState().removeAsset("asset-1");
+    const toast = useEditorStore.getState().toasts.at(-1)!;
+    expect(toast.message).toContain("1 clip");
+    expect(toast.action?.label).toBe("Undo");
+  });
+});
+
 describe("moveClipToNewTrack — the phantom lane's commit (INV-STORE-005)", () => {
   function laneWithTwoClips() {
     const base = useEditorStore.getState().project;

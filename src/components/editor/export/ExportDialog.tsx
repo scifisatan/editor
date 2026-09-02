@@ -99,6 +99,14 @@ export default function ExportDialog({ open, onOpenChange }: Props) {
   // Cancel on unmount.
   useEffect(() => () => exportServiceInstance.terminate(), []);
 
+  // Mirror the run into the store so the tab's beforeunload guard can see it.
+  // The dialog already refuses every dismissal route mid-render; closing the
+  // whole tab was the one route it could not reach.
+  useEffect(() => {
+    useEditorStore.setState({ isExporting: phase === "running" });
+    return () => useEditorStore.setState({ isExporting: false });
+  }, [phase]);
+
   const durationUs = projectDurationUs(project);
   const durationSec = durationUs / 1e6;
   const totalFrames =

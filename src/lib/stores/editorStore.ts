@@ -96,6 +96,21 @@ export type InspectorTool = "captions" | "hooks" | "cta";
 /** How vertical space is split between preview and timeline. */
 export type LayoutMode = "flexible" | "preview" | "timeline";
 
+/** A thing the user can do about a toast — in practice, undo what caused it. */
+export interface ToastAction {
+  label: string;
+  run(): void;
+}
+
+export interface Toast {
+  id: string;
+  message: string;
+  action?: ToastAction;
+}
+
+/** How the project's persistence is doing, for the header's save readout. */
+export type SaveState = "idle" | "saving" | "saved" | "error";
+
 /**
  * A lane that does not exist yet, shown while a drag is heading somewhere that
  * would create one. It is drawn, it is never in the project, and it becomes
@@ -144,7 +159,11 @@ export interface EditorUIState {
   /** Generator tool shown in the inspector while nothing is selected. */
   inspectorTool: InspectorTool;
   isExporting: boolean;
-  toastMessage: string | null;
+  /** Newest last. A queue, not a slot: importing five files where three fail
+   *  used to show one message and drop the rest. */
+  toasts: Toast[];
+  saveState: SaveState;
+  lastSavedAt: number | null;
   /** Preview/timeline space split. */
   layoutMode: LayoutMode;
   /** Transient cross-lane drag feedback — never persisted. */
@@ -210,7 +229,10 @@ export interface EditorStore extends EditorUIState {
   setGroupDragDelta(deltaUs: number | null): void;
   setZoom(zoom: number): void;
   setLayoutMode(mode: LayoutMode): void;
-  showToast(message: string): void;
+  /** `action` is rendered as a button in the toast — the only place a
+   *  destructive action can offer its own undo. */
+  showToast(message: string, action?: ToastAction): void;
+  dismissToast(id: string): void;
   /** Open the mobile bottom sheet to a specific panel. */
   openMobileSheet(panel: NonNullable<MobileSheetPanel>): void;
   /** Close the mobile bottom sheet. */
@@ -389,14 +411,40 @@ let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleAutosave(): void {
   if (autosaveTimer) clearTimeout(autosaveTimer);
+  // "saving" covers the debounce window too, deliberately: for the 900ms
+  // before the write starts the edit is real and unsaved, and that is exactly
+  // the window in which closing the tab used to lose it silently.
+  useEditorStore.setState({ saveState: "saving" });
   autosaveTimer = setTimeout(async () => {
+    autosaveTimer = null;
     const { project } = useEditorStore.getState();
     try {
       await projectRepository.save(project);
+      useEditorStore.setState({ saveState: "saved", lastSavedAt: Date.now() });
     } catch (err) {
+      // A failed save is the one message the user must not miss — quota
+      // exceeded is the realistic one once a project holds several videos.
       console.warn("[autosave] failed", err);
+      useEditorStore.setState({ saveState: "error" });
     }
   }, 900);
+}
+
+/**
+ * An Undo action for a toast, which refuses to fire once history has moved on.
+ *
+ * Without the depth check a stale toast is a trap: delete a clip, make two
+ * more edits, then hit the Undo still sitting on screen and you revert the
+ * wrong thing.
+ */
+function undoAction(get: () => EditorStore): ToastAction {
+  const depth = get().past.length;
+  return {
+    label: "Undo",
+    run: () => {
+      if (get().past.length === depth) get().undo();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -420,7 +468,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   inspectorOpen: true,
   inspectorTool: "captions",
   isExporting: false,
-  toastMessage: null,
+  toasts: [],
+  saveState: "idle",
+  lastSavedAt: null,
 
   generatingCaptions: false,
   captionMockNotice: false,
@@ -474,6 +524,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       playheadUs: 0,
       selectedClipId: null,
       selectedClipIds: [],
+      toasts: [],
     });
     previewAudio.stop();
     scheduleAutosave();
@@ -490,6 +541,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       playheadUs: 0,
       selectedClipId: null,
       selectedClipIds: [],
+      // A toast outliving the project it referred to is a trap: its Undo
+      // would act on history that no longer exists.
+      toasts: [],
     });
   },
 
@@ -539,11 +593,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     }),
   setZoom: (zoom) => set({ zoom: Math.min(300, Math.max(12, zoom)) }),
   setLayoutMode: (mode) => set({ layoutMode: mode }),
-  showToast(message) {
-    set({ toastMessage: message });
-    setTimeout(() => {
-      if (get().toastMessage === message) set({ toastMessage: null });
-    }, 3200);
+  showToast(message, action) {
+    const id = uid("toast-");
+    // Three at once is the point where a stack stops being readable; the
+    // oldest goes rather than the newest being dropped.
+    set({ toasts: [...get().toasts, { id, message, action }].slice(-3) });
+    // An actionable toast has to outlast the moment of surprise — you cannot
+    // reach for Undo in the same 3.2s you spent realising you needed it.
+    setTimeout(() => get().dismissToast(id), action ? 7000 : 3200);
+  },
+
+  dismissToast(id) {
+    set({ toasts: get().toasts.filter((t) => t.id !== id) });
   },
   openMobileSheet: (panel) => set({ mobileSheetPanel: panel }),
   closeMobileSheet: () => set({ mobileSheetPanel: null }),
@@ -814,6 +875,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   removeAsset(assetId) {
+    const asset = get().project.mediaAssets.find((a) => a.id === assetId);
+    // Counted BEFORE the removal: the blast radius is the thing the card
+    // never told anyone about.
+    const usedBy = get().project.tracks.reduce(
+      (n, t) => n + t.clips.filter((c) => c.assetId === assetId).length,
+      0,
+    );
     get().execute({
       label: "Remove asset",
       apply(draft) {
@@ -823,6 +891,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         }
       },
     });
+    get().showToast(
+      usedBy > 0
+        ? `Removed ${asset?.name ?? "asset"} — ${usedBy} ${usedBy === 1 ? "clip" : "clips"} deleted`
+        : `Removed ${asset?.name ?? "asset"}`,
+      undoAction(get),
+    );
     // NOT `mediaLibrary.remove(assetId)`: the asset is still one ⌘Z away, so
     // its file and decode session have to outlive this call. The sweep frees
     // it only once no reachable history state names it. → INV-RES-004
@@ -867,6 +941,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       },
     });
     clipDeleted(1);
+    get().showToast("Clip deleted", undoAction(get));
     if (get().selectedClipId === clipId) set({ selectedClipId: null });
     set({ selectedClipIds: get().selectedClipIds.filter((id) => id !== clipId) });
   },
@@ -893,6 +968,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
     const skipped = ids.filter((id) => !idSet.has(id));
     clipDeleted(deletable.length, skipped.length);
+    get().showToast(
+      deletable.length > 1 ? `${deletable.length} clips deleted` : "Clip deleted",
+      undoAction(get),
+    );
     set(
       skipped.length > 0
         ? { selectedClipIds: skipped, selectedClipId: skipped[0] }
@@ -1157,6 +1236,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         opRemoveTrack(draft, trackId);
       },
     });
+    get().showToast("Layer removed", undoAction(get));
     if (get().dropTargetTrackId === trackId) set({ dropTargetTrackId: null });
   },
 

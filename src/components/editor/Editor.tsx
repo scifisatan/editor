@@ -142,7 +142,8 @@ function useTimelineSplit() {
 export default function Editor() {
   const initialize = useEditorStore((s) => s.initialize);
   const browserSupported = useEditorStore((s) => s.browserSupported);
-  const toastMessage = useEditorStore((s) => s.toastMessage);
+  const toasts = useEditorStore((s) => s.toasts);
+  const dismissToast = useEditorStore((s) => s.dismissToast);
   const [splitAreaRef, split] = useTimelineSplit();
 
   // Mobile shell: two completely different trees, switched by a media query
@@ -155,6 +156,26 @@ export default function Editor() {
   useEffect(() => {
     void initialize();
   }, [initialize]);
+
+  /**
+   * Refuse to close on unsaved work.
+   *
+   * Autosave debounces 900ms, so closing the tab within that window of the
+   * last edit lost it with no warning at all. The export dialog already
+   * refuses every dismissal route mid-render for exactly this reason; the same
+   * care simply never reached the tab.
+   */
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const { saveState, isExporting } = useEditorStore.getState();
+      if (saveState === "saving" || saveState === "error" || isExporting) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -447,14 +468,39 @@ export default function Editor() {
           </>
         )}
 
-        {toastMessage && (
+        {/* Toast stack. On mobile it sits just above the dock rather than in
+            the middle of the screen: the Undo on a delete has to land under
+            the same thumb that just pressed Delete, or a one-handed user has
+            to re-grip the phone to take back what they did by accident. */}
+        {toasts.length > 0 && (
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-32 left-1/2 z-50 flex items-center gap-2.5 rounded-xl border border-line bg-popover px-3.5 py-2.5 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise sm:bottom-7"
+            className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.75rem)] z-50 flex flex-col items-center gap-1.5 px-3 sm:bottom-7"
           >
-            <IconInfo size={15} className="shrink-0 text-primary" />
-            {toastMessage}
+            {toasts.map((toast) => (
+              <div
+                key={toast.id}
+                className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border border-line bg-popover py-2.5 pl-3.5 pr-2 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
+              >
+                <IconInfo size={15} className="shrink-0 text-primary" />
+                <span className="min-w-0 truncate">{toast.message}</span>
+                {toast.action ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toast.action!.run();
+                      dismissToast(toast.id);
+                    }}
+                    className="ml-1 shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold text-primary transition-colors duration-(--dur-1) hover:bg-primary-soft active:bg-primary-soft/80"
+                  >
+                    {toast.action.label}
+                  </button>
+                ) : (
+                  <span className="w-1" />
+                )}
+              </div>
+            ))}
           </div>
         )}
       </div>

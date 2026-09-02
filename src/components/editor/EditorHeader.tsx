@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import ExportDialog from "./export/ExportDialog";
 import type { AspectRatioId } from "@/lib/editor/model/types";
@@ -23,6 +23,48 @@ const ASPECTS: Array<{ value: AspectRatioId; icon: React.ReactNode; title: strin
   { value: "1:1", icon: <IconRatioSquare size={14} />, title: "Square 1:1" },
   { value: "16:9", icon: <IconRatioLandscape size={14} />, title: "Landscape 16:9" },
 ];
+
+/** Relative time, coarse on purpose — "2 minutes ago" is the useful precision. */
+function agoLabel(fromMs: number): string {
+  const seconds = Math.round((Date.now() - fromMs) / 1000);
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.round(minutes / 60)}h ago`;
+}
+
+function SaveIndicator() {
+  const saveState = useEditorStore((s) => s.saveState);
+  const lastSavedAt = useEditorStore((s) => s.lastSavedAt);
+  // The label is relative, so it goes stale sitting still. Ticking only while
+  // something has been saved keeps an idle editor from re-rendering forever.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (saveState !== "saved" || lastSavedAt === null) return;
+    const id = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(id);
+  }, [saveState, lastSavedAt]);
+
+  if (saveState === "idle") return null;
+
+  if (saveState === "error") {
+    return (
+      <Tooltip label="Your browser refused the write — it may be out of storage" side="bottom">
+        <span className="mr-1 shrink-0 cursor-default text-2xs font-medium text-danger">
+          Not saved
+        </span>
+      </Tooltip>
+    );
+  }
+
+  return (
+    <span className="mr-1 hidden shrink-0 text-2xs text-ink-faint sm:inline">
+      {saveState === "saving"
+        ? "Saving…"
+        : `Saved ${lastSavedAt ? agoLabel(lastSavedAt) : ""}`}
+    </span>
+  );
+}
 
 export default function EditorHeader() {
   const project = useEditorStore((s) => s.project);
@@ -122,6 +164,11 @@ export default function EditorHeader() {
       </div>
 
       <div className="flex-1" />
+
+      {/* Save state. One of the few places a text label earns its pixels: an
+          icon cannot say "3 minutes ago", and for an editor with no account
+          and no cloud, "is my work safe?" is the only trust question there is. */}
+      <SaveIndicator />
 
       {/* Project duration readout */}
       {!isEmpty && (
