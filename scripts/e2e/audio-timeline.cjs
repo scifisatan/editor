@@ -12,7 +12,7 @@ async function main() {
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-  await page.goto("http://localhost:3001/editor", { waitUntil: "networkidle2", timeout: 60000 });
+  await page.goto(`${process.env.REELCUT_BASE_URL || "http://localhost:5173"}/editor`, { waitUntil: "networkidle2", timeout: 60000 });
   await sleep(1500);
 
   // Import the audio file

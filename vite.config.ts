@@ -15,6 +15,12 @@ export default defineConfig({
   // Dev mirror of the production /ingest reverse proxy (see vercel.json):
   // PostHog traffic rides the app's own origin, which bypasses ad blockers.
   server: {
+    // The single definition of the dev port. README, .claude/launch.json and
+    // the e2e harness previously named three different ports (5173 / 3000 /
+    // 3001), so anything that trusted the wrong one loaded a dead address and
+    // concluded the app was broken. → PLAN-P0-1
+    port: 5173,
+    strictPort: true,
     proxy: {
       "/ingest": {
         target: "https://us.i.posthog.com",
