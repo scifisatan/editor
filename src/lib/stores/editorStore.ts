@@ -332,6 +332,33 @@ export const playbackController = new PlaybackController({
 // Autosave
 // ---------------------------------------------------------------------------
 
+/**
+ * Releases media for assets no reachable history state references any more.
+ *
+ * Tearing media down inside `removeAsset` is what made undo a lie: the clip
+ * removal went through `execute()` and was undoable, but the two lines after
+ * it — dropping the File and destroying the decode session — were not. Undo
+ * restored clips whose `assetId` no longer resolved, so they rendered black
+ * and `getFileForAsset` silently omitted them from the export.
+ *
+ * A resource may only be released once undo can no longer bring its asset
+ * back. Sweeping is cheap (≤51 snapshots × a handful of assets) but it runs
+ * only where assets actually leave the project — removal and project
+ * replacement — not on every `execute()`, which fires per keystroke in the
+ * caption inspector. → INV-RES-004
+ */
+function releaseUnreachableAssets(): void {
+  const reachable = new Set<string>();
+  for (const project of history.reachableProjects) {
+    for (const asset of project.mediaAssets) reachable.add(asset.id);
+  }
+  for (const assetId of mediaLibrary.registeredAssetIds()) {
+    if (reachable.has(assetId)) continue;
+    mediaLibrary.remove(assetId);
+    previewAudio.forgetAsset(assetId);
+  }
+}
+
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleAutosave(): void {
@@ -410,6 +437,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   resetToNewProject() {
     history.reset(createEmptyProject());
+    // History is gone, so nothing can reach the old project's media any more.
+    releaseUnreachableAssets();
     set({
       project: history.current,
       past: [],
@@ -766,8 +795,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         }
       },
     });
-    mediaLibrary.remove(assetId);
-    previewAudio.forgetAsset(assetId);
+    // NOT `mediaLibrary.remove(assetId)`: the asset is still one ⌘Z away, so
+    // its file and decode session have to outlive this call. The sweep frees
+    // it only once no reachable history state names it. → INV-RES-004
+    releaseUnreachableAssets();
   },
 
   // -------------------------------------------------------------------------

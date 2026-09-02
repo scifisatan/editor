@@ -25,6 +25,21 @@ import { IconVolumeMute, IconLock } from "@/components/icons";
 
 export { TRACK_HEIGHTS };
 
+/**
+ * Travel required before a press on a clip becomes a drag.
+ *
+ * Without it, `select` and `move` are the same gesture: a click with a couple
+ * of pixels of hand tremor committed a real move command, and because moves
+ * are position-corrected against neighbours, a 2px twitch could relocate a
+ * clip to a neighbour's edge. It landed in undo history indistinguishable from
+ * a deliberate move, which is what made "something moved and I don't know what
+ * I did" the most common complaint about the timeline.
+ *
+ * 4px matches the threshold the preview stage already uses to tell a stage
+ * click from a gizmo drag; the mobile scrubber uses 6px for tap-vs-scroll.
+ */
+const DRAG_THRESHOLD_PX = 4;
+
 interface DragState {
   clipId: string;
   mode: "move" | "trim-start" | "trim-end";
@@ -134,10 +149,17 @@ export default function TimelineTrackRow({
       previewDurationUs: clip.durationUs,
       hoverTrackId: null,
     };
-    dragRef.current = state;
-    setDrag(state);
+    // The gesture is ARMED, not active: `dragRef`/`setDrag` stay empty until
+    // the pointer has travelled DRAG_THRESHOLD_PX, so a press that never
+    // really moves stays a pure selection and commits nothing.
+    const startY = e.clientY;
+    let active = false;
     // Gesture-level telemetry: ONE drag_ended event per gesture with
     // duration/distance — never per-pointermove noise.
+    // `beginDrag` is a pointerdown handler, not render-phase code — the purity
+    // rule cannot see that a function declared in the component body is only
+    // ever invoked from an event. The directive must stay a single line.
+    // oxlint-disable-next-line react/purity
     const dragStartedMs = performance.now();
     let lastClientX = e.clientX;
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -150,6 +172,15 @@ export default function TimelineTrackRow({
     };
 
     const onMove = (ev: PointerEvent) => {
+      if (!active) {
+        // Both axes count: a cross-lane move is mostly vertical travel, and
+        // it has to be able to arm the drag too.
+        const travel = Math.hypot(ev.clientX - state.startX, ev.clientY - startY);
+        if (travel < DRAG_THRESHOLD_PX) return;
+        active = true;
+        dragRef.current = state;
+        setDrag(state);
+      }
       const cur = dragRef.current;
       if (!cur) return;
       lastClientX = ev.clientX;
@@ -242,7 +273,10 @@ export default function TimelineTrackRow({
       store.setDropTargetTrack(null);
       store.setTimelineDragPreview(null);
       store.setActiveSnap(null);
-      if (!cur) return;
+      // Never armed: this was a click, not an aborted drag. It commits
+      // nothing and is deliberately NOT reported as a drag gesture — every
+      // selection would otherwise show up in the drag telemetry.
+      if (!active || !cur) return;
       // Gesture summary — fired whether or not the drag changed anything so
       // failure analytics can see aborted gestures (attempted but uncommitted).
       dragEnded({
@@ -267,12 +301,22 @@ export default function TimelineTrackRow({
           moveClip(cur.clipId, cur.previewStartUs);
         }
       } else if (cur.mode === "trim-start") {
-        trimClip(cur.clipId, {
-          newStartUs: cur.previewStartUs,
-          newDurationUs: cur.previewDurationUs,
-        });
+        // Same guard the move branch above applies: a trim that ends where it
+        // started must not reach execute(). It would push a no-op onto a
+        // 50-entry stack, and the next ⌘Z would appear to do nothing.
+        if (
+          cur.previewStartUs !== cur.origStartUs ||
+          cur.previewDurationUs !== cur.origDurationUs
+        ) {
+          trimClip(cur.clipId, {
+            newStartUs: cur.previewStartUs,
+            newDurationUs: cur.previewDurationUs,
+          });
+        }
       } else if (cur.mode === "trim-end") {
-        trimClip(cur.clipId, { newDurationUs: cur.previewDurationUs });
+        if (cur.previewDurationUs !== cur.origDurationUs) {
+          trimClip(cur.clipId, { newDurationUs: cur.previewDurationUs });
+        }
       }
     };
 

@@ -9,21 +9,33 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// The registry is modelled rather than stubbed: INV-RES-004 is a statement
+// about WHEN a file stops being registered, so a `remove: vi.fn()` that never
+// changes `registeredAssetIds` could not tell a deferred teardown from an
+// immediate one.
+const registeredFiles = new Set<string>();
+
 vi.mock("@/lib/editor/services/mediaLibrary", () => ({
   mediaLibrary: {
-    importFile: vi.fn(async (file: File) => ({
-      id: `asset-${file.name}`,
-      name: file.name,
-      type: file.type.startsWith("audio") ? "audio" : "video",
-      mimeType: file.type,
-      sizeBytes: 1,
-      metadata: { durationUs: 1e6, hasAudio: true },
-    })),
+    importFile: vi.fn(async (file: File) => {
+      registeredFiles.add(`asset-${file.name}`);
+      return {
+        id: `asset-${file.name}`,
+        name: file.name,
+        type: file.type.startsWith("audio") ? "audio" : "video",
+        mimeType: file.type,
+        sizeBytes: 1,
+        metadata: { durationUs: 1e6, hasAudio: true },
+      };
+    }),
     getFile: vi.fn(),
-    hasFile: vi.fn(() => false),
+    hasFile: vi.fn((id: string) => registeredFiles.has(id)),
+    registeredAssetIds: vi.fn(() => [...registeredFiles]),
     enrich: vi.fn(async () => ({ waveform: new Float32Array(8) })),
     decodeAudio: vi.fn(),
-    remove: vi.fn(),
+    remove: vi.fn((id: string) => {
+      registeredFiles.delete(id);
+    }),
     persist: vi.fn(async () => {}),
     restoreAssets: vi.fn(async () => ({ assets: [], filmstrips: {}, waveforms: {} })),
     extractWavBlob: vi.fn(async () => null),
@@ -56,6 +68,7 @@ vi.mock("@/lib/editor/persistence/ProjectRepository", () => ({
 }));
 
 import { useEditorStore } from "@/lib/stores/editorStore";
+import { mediaLibrary } from "@/lib/editor/services/mediaLibrary";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import type { ClipTransform, MediaAsset } from "@/lib/editor/model/types";
 import { DEFAULT_TRANSFORM } from "@/lib/editor/model/types";
@@ -142,6 +155,65 @@ describe("undo/redo history", () => {
     useEditorStore.getState().renameProject("My film");
     expect(currentProject().name).toBe("My film");
     expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+});
+
+describe("asset removal keeps undo whole (INV-RES-004)", () => {
+  beforeEach(() => {
+    registeredFiles.clear();
+    vi.mocked(mediaLibrary.remove).mockClear();
+  });
+
+  /** Imports one video and places it, so a removal has clips to take with it. */
+  async function importAndPlaceVideo() {
+    const file = new File([new Uint8Array([1])], "shot.mp4", { type: "video/mp4" });
+    const [asset] = await useEditorStore.getState().importFiles([file]);
+    useEditorStore.getState().addAssetToTimeline(asset.id);
+    return asset;
+  }
+
+  function clipsUsing(assetId: string) {
+    return currentProject()
+      .tracks.flatMap((t) => t.clips)
+      .filter((c) => c.assetId === assetId);
+  }
+
+  it("does not tear down media while the removal is still undoable", async () => {
+    const asset = await importAndPlaceVideo();
+
+    useEditorStore.getState().removeAsset(asset.id);
+
+    expect(currentProject().mediaAssets.map((a) => a.id)).not.toContain(asset.id);
+    // The file has to outlive the removal — ⌘Z can still bring the clips back.
+    expect(mediaLibrary.remove).not.toHaveBeenCalled();
+    expect(registeredFiles.has(asset.id)).toBe(true);
+  });
+
+  it("undo restores the clips AND the media they point at", async () => {
+    const asset = await importAndPlaceVideo();
+    const before = clipsUsing(asset.id).length;
+    expect(before).toBeGreaterThan(0);
+
+    useEditorStore.getState().removeAsset(asset.id);
+    useEditorStore.getState().undo();
+
+    expect(clipsUsing(asset.id)).toHaveLength(before);
+    expect(currentProject().mediaAssets.map((a) => a.id)).toContain(asset.id);
+    // Restoring clips whose file was already destroyed is the actual bug this
+    // guards: they came back rendering black and vanished from the export.
+    expect(registeredFiles.has(asset.id)).toBe(true);
+  });
+
+  it("releases media once no reachable history state names the asset", async () => {
+    const asset = await importAndPlaceVideo();
+    useEditorStore.getState().removeAsset(asset.id);
+    expect(registeredFiles.has(asset.id)).toBe(true);
+
+    // A new project drops the history that was keeping the asset alive.
+    useEditorStore.getState().resetToNewProject();
+
+    expect(mediaLibrary.remove).toHaveBeenCalledWith(asset.id);
+    expect(registeredFiles.has(asset.id)).toBe(false);
   });
 });
 

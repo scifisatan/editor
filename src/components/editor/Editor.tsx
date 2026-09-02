@@ -163,17 +163,32 @@ export default function Editor() {
       (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
 
     /**
-     * A modal owns the keyboard while it is up.
+     * An open overlay owns the keyboard while it is up.
      *
      * These handlers live on `window`, so without this check every bare-letter
-     * shortcut still reached the timeline behind an open dialog: reading the
+     * shortcut still reached the timeline behind an open layer: reading the
      * export dialog and pressing W silently trimmed away half a clip. Escape
-     * and Tab are untouched — Base UI handles those on the dialog itself.
+     * and Tab are untouched — Base UI handles those on the layer itself.
+     *
+     * The list is an allowlist rather than a `[data-slot$="-popup"]` suffix
+     * match, and has to stay one: `tooltip-popup` and `toast-popup` also end
+     * in `-popup`, so a suffix match would disable every shortcut for as long
+     * as a tooltip was showing — i.e. whenever the pointer rested on a button.
+     * Only layers that actually take focus belong here.
      */
+    const KEYBOARD_OWNING_LAYERS = [
+      "dialog-popup",
+      "alert-dialog-popup",
+      "popover-popup",
+      "context-menu-popup",
+      "menu-popup",
+      "select-popup",
+    ]
+      .map((slot) => `[data-slot="${slot}"]`)
+      .join(", ");
+
     const modalIsOpen = () =>
-      document.querySelector(
-        '[data-slot="dialog-popup"], [data-slot="alert-dialog-popup"]',
-      ) !== null;
+      document.querySelector(KEYBOARD_OWNING_LAYERS) !== null;
 
     const onKey = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;

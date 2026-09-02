@@ -39,6 +39,18 @@ export class CommandHistory {
     return [...this.past];
   }
 
+  /**
+   * Every project state undo/redo can still reach, including the current one.
+   *
+   * Callers use this to decide when an external resource (a media file, a
+   * decode session) is finally unreferenced: as long as a snapshot here still
+   * names an asset, undo can bring it back and its file must outlive the
+   * removal. → INV-RES-004
+   */
+  get reachableProjects(): EditorProject[] {
+    return [...this.past, this.project, ...this.future];
+  }
+
   /** Applies a command; returns the new snapshot fields for the store. */
   execute(command: EditorCommand): {
     project: EditorProject;
