@@ -33,26 +33,40 @@ stays registered until the next sweep. Documented in `INV-RES-004`.
 
 ---
 
-## Move 2 · extract, then fix
+## Move 2 · extract, then fix — DONE
 
-Each of these is logic trapped in a component, which is why none can be tested
-in 0.9s today. Extract the pure function into `lib/editor/timeline/` first —
-the layer law already wants it there — then fix. That converts UX work into
-rung-1-defended work.
+Four commits. 258 tests pass (was 236); typecheck, lint and build clean
+throughout. Three new invariants: `INV-VIEW-001`, `INV-STORE-004`,
+`INV-STORE-005`.
 
 | # | Issue | Status | Verified by |
 |---|---|---|---|
-| 01 | Multi-selection doesn't survive a drag — `beginDrag` moves one clip while Delete/Duplicate/Copy honour the whole set | todo | unit, once group-move resolution is extracted |
-| 02 | "Add video layer" creates a lane `visibleTracks` then hides — the command produces no visible change | todo | unit |
-| 08 | No wheel/pinch zoom, and no zoom anchoring: zooming pivots on the timeline origin, so the thing you were looking at flies off screen | todo | unit for the anchor math |
-| 06 | Mobile has no zoom at all — `pxPerSec` is derived and floors at 48px/s, where one frame is 1.6pt against a 16pt handle | todo | unit for the anchor math |
-| 18 | Rotating the phone rescales the timeline and drops your scroll position | todo | unit for the anchor math |
-| 16 | Lanes appear/disappear as clips come and go, so rows shift vertically under the cursor | todo | unit |
-| 17 | Mobile "Start position" routes through `trimClip`, so it moves the clip **and** silently reslices the source; commits on every keystroke | todo | unit |
+| 08 | No wheel/pinch zoom, and zoom pivoted on the origin so the thing you were looking at flew off screen | **done** | unit — `INV-VIEW-001` |
+| 06 | Mobile had no zoom at all; 48px/s floor put one frame at 1.6pt against a 16pt handle | **done** | unit (math) · browser ⚠️ (pinch) |
+| 18 | Rotating the phone rescaled the timeline and dropped your scroll position | **done** | unit — `INV-VIEW-001` |
+| 01 | Multi-selection didn't survive a drag | **done** | unit — `INV-STORE-004` |
+| 02 | "Add video layer" created a lane `visibleTracks` immediately hid | **done** | unit — `INV-STORE-005` |
+| 16 | Lanes appeared/disappeared as clips came and went, shifting rows under the cursor | **done** | unit — `INV-STORE-005` |
+| 21 | Dropping onto an occupied span silently opened a new lane | **done** | browser ⚠️ |
+| 17 | Mobile "Start position" reslized the source and committed per keystroke | **done** | rung 0 |
 
-Findings 08, 06 and 18 are one shared fix: a
-`(oldPxPerUs, newPxPerUs, scrollLeft, anchorPx) → newScrollLeft` helper. Build
-it once.
+**Phantom lane.** Findings 02, 16 and 21 resolved together, plus a capability
+that did not exist before: dragging a *clip* onto a new layer. `trackAtPoint`
+only found real `[data-track-id]` rows, so the drop zone was invisible to
+pointer drags — the only way to get a clip onto its own layer was to delete it
+and re-drag the asset. All three routes now preview a phantom row that is drawn
+during the drag, never in the project, and made real only on drop.
+
+**Finding 21 came forward** from Move 3, because it is the same mechanism.
+
+**Lane visibility** is derived from reachable history rather than tracked in
+state: a lane stays visible while undo can reach a state where it held a clip.
+Pure, no `setState`-in-effect, and it self-cleans off the 50-entry stack.
+
+**Not carried out:** finding 17's full timecode-with-frames display. The fields
+are seconds with a one-frame step and an fps hint, which fixes the accuracy
+problem; a real timecode widget is a larger change and did not earn its place
+here.
 
 ---
 
@@ -67,8 +81,9 @@ shipping eight changes that can only be eyeballed.
 | 09 | Library→timeline drags show no landing preview (HTML5 DnD can't reach `timelineDragPreview`); it's the first drag any user performs | blocked | browser |
 | 13 | Scrubbing into undecoded media paints the background — black reads as broken, not loading | blocked | browser |
 | 19 | Selection ring is 1.5px in the track's own hue; multi-select has no aggregate signal | blocked | browser |
-| 21 | Dropping onto an occupied span silently opens a new lane, with no forewarning | blocked | browser |
 | 24 | Trim handles are hover-only and 10px wide; on a short clip they cover it entirely | blocked | browser |
+
+Finding 21 moved into Move 2 — the phantom lane resolved it as a side effect.
 
 ---
 

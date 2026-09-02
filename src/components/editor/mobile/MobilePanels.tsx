@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import { findClip } from "@/lib/editor/timeline/TimelineEngine";
 import type { AspectRatioId } from "@/lib/editor/model/types";
@@ -173,11 +174,29 @@ export function MobileVolumePanel() {
 export function MobileTimingPanel() {
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const moveClip = useEditorStore((s) => s.moveClip);
   const trimClip = useEditorStore((s) => s.trimClip);
   const deleteClipById = useEditorStore((s) => s.deleteClipById);
 
   const found = selectedClipId ? findClip(project, selectedClipId) : null;
-  if (!found) {
+  const clip = found?.clip ?? null;
+
+  /**
+   * Committed on blur or Enter, never per keystroke.
+   *
+   * These fields used to fire a command on every `onChange`, so typing "12"
+   * committed at "1" first. Combined with the bug below that meant the
+   * intermediate keystroke consumed source media before the real value
+   * arrived. Draft state also lets a field be emptied while being retyped.
+   */
+  const [draft, setDraft] = useState<
+    { clipId: string; start: string; duration: string } | null
+  >(null);
+  // Keyed by clip id so selecting a different clip invalidates it for free —
+  // no effect, and no window where the field shows another clip's number.
+  const active = draft && draft.clipId === selectedClipId ? draft : null;
+
+  if (!clip) {
     return (
       <div className="py-6 text-center text-xs text-ink-muted">
         Select a clip to edit timing.
@@ -185,35 +204,68 @@ export function MobileTimingPanel() {
     );
   }
 
-  const { clip } = found;
+  // One frame is the smallest step that means anything on a timeline; 0.1s was
+  // three frames at 30fps, so the field could not express a real cut point.
+  const fps = project.canvas.fps || 30;
+  const frameSec = 1 / fps;
+  const startSec = +(clip.startUs / 1e6).toFixed(3);
+  const durationSec = +(clip.durationUs / 1e6).toFixed(3);
+
+  const commitStart = (value: string) => {
+    setDraft(null);
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds)) return;
+    // moveClip, NOT trimClip. Passing newStartUs to trimClip is a HEAD TRIM:
+    // it advances sourceStartUs, so the clip kept its length but played
+    // different footage -- a reslice, from a field labelled "Start position".
+    moveClip(clip.id, Math.max(0, Math.round(seconds * 1e6)));
+  };
+
+  const commitDuration = (value: string) => {
+    setDraft(null);
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds)) return;
+    trimClip(clip.id, { newDurationUs: Math.max(100_000, Math.round(seconds * 1e6)) });
+  };
 
   return (
     <div className="space-y-4 py-1">
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Start position" hint="seconds">
+        <Field label="Start position" hint={`sec · ${fps}fps`}>
           <NumberInput
             min={0}
-            step={0.1}
-            value={+(clip.startUs / 1e6).toFixed(2)}
+            step={frameSec}
+            value={active?.start ?? String(startSec)}
             onChange={(e) =>
-              trimClip(clip.id, {
-                newStartUs: Math.max(0, Number(e.target.value) * 1e6),
-                newDurationUs: clip.durationUs,
+              setDraft({
+                clipId: clip.id,
+                start: e.target.value,
+                duration: active?.duration ?? String(durationSec),
               })
             }
+            onBlur={(e) => commitStart(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
           />
         </Field>
 
-        <Field label="Clip duration" hint="seconds">
+        <Field label="Clip duration" hint={`sec · ${fps}fps`}>
           <NumberInput
-            min={0.1}
-            step={0.1}
-            value={+(clip.durationUs / 1e6).toFixed(2)}
+            min={frameSec}
+            step={frameSec}
+            value={active?.duration ?? String(durationSec)}
             onChange={(e) =>
-              trimClip(clip.id, {
-                newDurationUs: Math.max(100_000, Number(e.target.value) * 1e6),
+              setDraft({
+                clipId: clip.id,
+                start: active?.start ?? String(startSec),
+                duration: e.target.value,
               })
             }
+            onBlur={(e) => commitDuration(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
           />
         </Field>
       </div>
