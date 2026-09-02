@@ -89,6 +89,18 @@ somewhere else, that copy is a bug: replace it with the ID.
   mechanically defended. `compositor.test.ts` will not catch a fork.
   `PLAN-P1-4` proposes a structural guard.
 
+### INV-RENDER-006 — Never paint an empty frame; hold the last good one
+- **Tier:** review ⚠️ · **Owner:** `VideoPreview.drawFrame`
+- **Enforced by:** — (needs the browser tier)
+- **Statement:** When every visible media clip resolves null, the preview skips
+  the paint and keeps the previous frame, flagging it with the held-frame hint.
+  `INV-RENDER-002` guarantees a frame is never HALF composed; this one covers
+  the case it cannot — a frame that is entirely empty.
+- **Symptom:** a fast scrub across freshly imported footage, or the moments
+  after a reload before sessions open, painted background only. Black reads as
+  a broken decode, not as waiting — and it is also exactly what a real failure
+  looks like, so the two were indistinguishable.
+
 ### INV-RENDER-002 — Renders are atomic: resolve all frames before painting
 - **Tier:** unit · **Owner:** `Compositor.renderProject` (Phase 1 / Phase 2)
 - **Enforced by:** `tests/unit/compositor.test.ts` — "resolves all video frames

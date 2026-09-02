@@ -13,6 +13,7 @@ import {
 } from "@/lib/editor/timeline/TimelineViewport";
 import { TOOLBAR_ITEMS, resolveSelectionKind } from "./toolbarConfig";
 import {
+  COLLAPSED_TRACK_HEIGHT,
   GUTTER_WIDTH,
   GROUP_RANK,
   RULER_HEIGHT,
@@ -835,6 +836,8 @@ function TrackGutterRow({
   const store = useEditorStore;
   const group = groupOf(track.type);
   const isVisual = group !== "audio";
+  const collapsed = useEditorStore((s) => s.collapsedTrackIds.includes(track.id));
+  const height = collapsed ? COLLAPSED_TRACK_HEIGHT : TRACK_HEIGHTS[track.type];
 
   // Phase 0.3 — lane labels are editable in place: double-click the name.
   const [renaming, setRenaming] = useState(false);
@@ -865,8 +868,16 @@ function TrackGutterRow({
         "transition-opacity duration-(--dur-1)",
         dimmed && "opacity-60",
       )}
-      style={{ height: TRACK_HEIGHTS[track.type], width: GUTTER_WIDTH }}
+      style={{ height, width: GUTTER_WIDTH }}
       data-gutter-track-id={track.id}
+      // Double-clicking the lane name renames; double-clicking the rest of the
+      // cell collapses. A collapsed lane keeps its clips visible as a strip,
+      // so it still reads as occupied rather than disappearing.
+      onDoubleClick={(e) => {
+        if ((e.target as HTMLElement).closest("[data-lane-name]")) return;
+        store.getState().toggleTrackCollapsed(track.id);
+      }}
+      title={collapsed ? "Double-click to expand this lane" : undefined}
     >
       <span style={{ color: theme.color }} className="shrink-0">
         {theme.icon}
@@ -885,16 +896,24 @@ function TrackGutterRow({
         />
       ) : (
         <span
+          data-lane-name
           className="min-w-0 flex-1 cursor-text truncate text-[11px] font-medium text-ink-muted"
           title={`${track.name} — double-click to rename`}
-          onDoubleClick={() => setRenaming(true)}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            setRenaming(true);
+          }}
         >
           {track.name}
         </span>
       )}
 
       {/* At-rest status: clip count, plus any non-default track state. */}
-      <span className="flex shrink-0 items-center gap-1 text-ink-faint transition-opacity duration-(--dur-1) group-hover/gutter:opacity-0 group-focus-within/gutter:opacity-0">
+      <span className={cx(
+        "flex shrink-0 items-center gap-1 text-ink-faint transition-opacity duration-(--dur-1)",
+        "group-hover/gutter:opacity-0 group-focus-within/gutter:opacity-0",
+        collapsed && "hidden",
+      )}>
         {flags.map((f) => (
           <Tooltip key={f.label} label={f.label} side="top">
             <span>{f.icon}</span>
@@ -914,6 +933,7 @@ function TrackGutterRow({
       <span
         className={cx(
           "absolute inset-y-0 right-0 flex items-center gap-px pl-6 pr-1.5",
+          collapsed && "hidden",
           "bg-gradient-to-r from-transparent via-surface-1 to-surface-1",
           "pointer-events-none opacity-0 transition-opacity duration-(--dur-1)",
           "group-hover/gutter:pointer-events-auto group-hover/gutter:opacity-100",

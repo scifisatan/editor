@@ -19,7 +19,7 @@ import {
   resolveSnap,
   snapThresholdUs,
 } from "@/lib/editor/timeline/TimelineSnapping";
-import { TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
+import { COLLAPSED_TRACK_HEIGHT, TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
 import ClipTransitionControl from "./ClipTransitionControl";
 import { dragEnded } from "@/lib/telemetry";
 import { cx } from "@/components/ui";
@@ -87,7 +87,8 @@ export default function TimelineTrackRow({
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
 
-  const height = TRACK_HEIGHTS[track.type];
+  const collapsed = useEditorStore((s) => s.collapsedTrackIds.includes(track.id));
+  const height = collapsed ? COLLAPSED_TRACK_HEIGHT : TRACK_HEIGHTS[track.type];
   const theme = TRACK_THEME[track.type];
   const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
   const timelineDragPreview = useEditorStore((s) => s.timelineDragPreview);
@@ -438,13 +439,30 @@ export default function TimelineTrackRow({
       data-track-type={track.type}
       data-track-id={track.id}
       onPointerDown={(e) => {
-        // Clicking empty lane space is the standard NLE seek gesture: move
-        // the playhead AND clear the selection. Clip/handle pointerdowns
-        // stop propagation, so this only fires on the bare lane.
-        onSelectClip(null);
+        // Empty lane space is the standard NLE seek gesture — and it DRAGS,
+        // like the ruler does. It used to seek once and then go dead, which
+        // made the largest region of the timeline the only surface where
+        // click-and-drag did nothing.
+        if (e.button !== 0) return;
         const rect = e.currentTarget.getBoundingClientRect();
-        const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
-        playbackController.seekTo(us);
+        const seekTo = (clientX: number) =>
+          playbackController.seekTo(Math.max(0, (clientX - rect.left) / pxPerUs));
+        const startX = e.clientX;
+        // Scrub semantics: pause for the drag, resume on release. Without
+        // this a press during playback fought the rAF loop for the playhead.
+        playbackController.beginScrub();
+        seekTo(e.clientX);
+        const onMove = (ev: PointerEvent) => seekTo(ev.clientX);
+        const onUp = (ev: PointerEvent) => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          playbackController.endScrub();
+          // Deselect only on a click, not at the end of a scrub — losing the
+          // selection because you dragged the playhead is its own surprise.
+          if (Math.abs(ev.clientX - startX) < DRAG_THRESHOLD_PX) onSelectClip(null);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
       }}
       onDragOver={(e) => {
         // Accept asset drags from the Media panel (video/image lanes only —
@@ -651,7 +669,7 @@ export default function TimelineTrackRow({
             )}
 
             {/* Video filmstrip */}
-            {track.type === "video" && thumbs && thumbs.length > 0 ? (
+            {!collapsed && track.type === "video" && thumbs && thumbs.length > 0 ? (
               <div className="pointer-events-none absolute inset-0 top-[2px] flex opacity-85">
                 {Array.from({ length: Math.ceil(width / 64) }).map((_, i) => (
                   <img
@@ -667,7 +685,7 @@ export default function TimelineTrackRow({
             ) : null}
 
             {/* Audio waveform */}
-            {track.type === "audio" && clip.assetId && waveforms[clip.assetId] ? (
+            {!collapsed && track.type === "audio" && clip.assetId && waveforms[clip.assetId] ? (
               <WaveformBlock
                 peaks={waveforms[clip.assetId]}
                 width={width}
@@ -677,7 +695,7 @@ export default function TimelineTrackRow({
             ) : null}
 
             {/* Label */}
-            {label && (
+            {label && !collapsed && (
               <div className="pointer-events-none absolute inset-x-1.5 bottom-[3px] truncate text-[10px] font-medium leading-tight text-white/95 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
                 {label}
               </div>
@@ -696,7 +714,7 @@ export default function TimelineTrackRow({
                 AND a body to grab, so it becomes move-only — trimming
                 something that small is a zoom operation, and ⌘-wheel now
                 makes zooming cheap. */}
-            {width >= MIN_TRIMMABLE_WIDTH_PX && (
+            {!collapsed && width >= MIN_TRIMMABLE_WIDTH_PX && (
               <>
                 <TrimHandle
                   side="start"

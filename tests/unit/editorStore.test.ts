@@ -158,6 +158,54 @@ describe("undo/redo history", () => {
   });
 });
 
+describe("import reports progress", () => {
+  const file = (name: string, size = 10, type = "video/mp4") =>
+    new File([new Uint8Array(size)], name, { type });
+
+  it("announces the queue before the first decode and clears it after", async () => {
+    const seen: Array<{ total: number; done: number } | null> = [];
+    const unsub = useEditorStore.subscribe((s, p) => {
+      if (s.importQueue !== p.importQueue) {
+        seen.push(s.importQueue ? { total: s.importQueue.total, done: s.importQueue.done } : null);
+      }
+    });
+
+    await useEditorStore.getState().importFiles([file("a.mp4"), file("b.mp4")]);
+    unsub();
+
+    expect(seen[0]).toEqual({ total: 2, done: 0 });
+    expect(seen.at(-1)).toBeNull();
+    expect(useEditorStore.getState().importQueue).toBeNull();
+  });
+
+  it("imports smallest first, so a huge file cannot hold up the rest", async () => {
+    const order: string[] = [];
+    const spy = vi.mocked(mediaLibrary.importFile);
+    spy.mockClear();
+
+    await useEditorStore
+      .getState()
+      .importFiles([file("huge.mp4", 900), file("tiny.mp4", 2), file("mid.mp4", 50)]);
+
+    for (const call of spy.mock.calls) order.push((call[0] as File).name);
+    expect(order).toEqual(["tiny.mp4", "mid.mp4", "huge.mp4"]);
+  });
+
+  it("says something when files are skipped for being the wrong type", async () => {
+    await useEditorStore
+      .getState()
+      .importFiles([file("ok.mp4"), file("notes.txt", 4, "text/plain")]);
+    const messages = useEditorStore.getState().toasts.map((t) => t.message);
+    expect(messages.some((m) => m.includes("skipped"))).toBe(true);
+  });
+
+  it("clears the queue even when every file fails", async () => {
+    vi.mocked(mediaLibrary.importFile).mockRejectedValueOnce(new Error("nope"));
+    await useEditorStore.getState().importFiles([file("bad.mp4")]);
+    expect(useEditorStore.getState().importQueue).toBeNull();
+  });
+});
+
 describe("dropping files on the timeline imports AND places them", () => {
   const file = (name: string, type = "video/mp4") =>
     new File([new Uint8Array([1])], name, { type });

@@ -23,6 +23,7 @@ export default function MediaPanel() {
   const addAssetToTimeline = useEditorStore((s) => s.addAssetToTimeline);
   const removeAsset = useEditorStore((s) => s.removeAsset);
   const filmstrips = useEditorStore((s) => s.filmstrips);
+  const importQueue = useEditorStore((s) => s.importQueue);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -91,9 +92,12 @@ export default function MediaPanel() {
         <Button
           size="sm"
           icon={<IconUpload size={14} />}
+          disabled={!!importQueue}
           onClick={() => fileInputRef.current?.click()}
         >
-          Import
+          {importQueue
+            ? `Importing ${importQueue.done + 1}/${importQueue.total}`
+            : "Import"}
         </Button>
       </header>
 
@@ -175,7 +179,11 @@ export default function MediaPanel() {
             <IconUpload size={18} />
           </span>
           <span className="block text-[13px] font-medium text-ink">
-            {dragging ? "Drop to import" : "Import your footage"}
+            {importQueue
+              ? `Importing ${importQueue.done + 1} of ${importQueue.total}…`
+              : dragging
+                ? "Drop to import"
+                : "Import your footage"}
           </span>
           <span className="mt-1 block text-2xs text-ink-faint">
             Video · Images · Audio — MP4, WebM, MOV, PNG, JPG
@@ -188,6 +196,19 @@ export default function MediaPanel() {
             dragging && "rounded-lg ring-1 ring-primary",
           )}
         >
+          {importQueue?.names.map((name) => (
+            <div key={`pending-${name}`} className="group/card relative">
+              <span className="relative flex h-[72px] w-full items-center justify-center overflow-hidden rounded-lg bg-sunken ring-1 ring-inset ring-line-subtle">
+                <span className="shimmer h-full w-full" />
+              </span>
+              <span className="mt-1.5 block truncate text-2xs font-medium text-ink-muted" title={name}>
+                {name}
+              </span>
+              <span className="block truncate font-mono text-[10px] text-ink-faint">
+                Importing…
+              </span>
+            </div>
+          ))}
           {visible.map((asset) => (
             <AssetCard
               key={asset.id}

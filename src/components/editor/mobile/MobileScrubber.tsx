@@ -2,7 +2,14 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
+import type { TimelineClip as ClipModel } from "@/lib/editor/model/types";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { findClosestFreeStartUs } from "@/lib/editor/timeline/TimelineOperations";
+import {
+  collectSnapPoints,
+  resolveClipSnap,
+  snapThresholdUs,
+} from "@/lib/editor/timeline/TimelineSnapping";
 import {
   anchoredScrollLeft,
   timeAtViewportPx,
@@ -44,6 +51,27 @@ const TAIL_PAD = 100;
  */
 const MIN_PX_PER_SEC = 24;
 const MAX_PX_PER_SEC = 600;
+
+/**
+ * How long a finger must rest on a clip before it lifts.
+ *
+ * A press-and-hold is what lets one finger both scroll the timeline and move a
+ * clip without the two gestures fighting — there is no hover state on touch to
+ * separate intent with, which is why CapCut and Photos both use it. Below this
+ * the gesture stays a scroll; above it the clip is in hand.
+ */
+const LIFT_DELAY_MS = 320;
+/** Finger travel that cancels a pending lift — that much movement is a scroll. */
+const LIFT_CANCEL_PX = 10;
+
+interface MoveDragState {
+  clipId: string;
+  trackId: string;
+  startX: number;
+  origStartUs: number;
+  durationUs: number;
+  previewStartUs: number;
+}
 
 interface TrimDragState {
   clipId: string;
@@ -288,6 +316,86 @@ export default function MobileScrubber() {
 
   const clipPointerStart = useRef<{ id: string; x: number; y: number } | null>(null);
 
+  /* ------------------------------------------------- long-press to move */
+
+  const moveDragRef = useRef<MoveDragState | null>(null);
+  const [moveDrag, setMoveDragState] = useState<MoveDragState | null>(null);
+  const setMoveDrag = (v: MoveDragState | null) => {
+    moveDragRef.current = v;
+    setMoveDragState(v);
+  };
+  const liftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelLift = () => {
+    if (liftTimerRef.current) clearTimeout(liftTimerRef.current);
+    liftTimerRef.current = null;
+  };
+
+  /**
+   * Arms the lift. Mobile could select, trim, split and delete a clip but not
+   * REPOSITION one — the most basic edit there is — so putting shot B before
+   * shot A meant deleting and re-adding it, losing every trim.
+   */
+  const armLift = (e: React.PointerEvent, clip: ClipModel, trackId: string) => {
+    cancelLift();
+    const startX = e.clientX;
+    liftTimerRef.current = setTimeout(() => {
+      liftTimerRef.current = null;
+      // A haptic tick is the only unambiguous "it is in your hand now" signal
+      // available on touch; the visual lift alone is under the finger.
+      navigator.vibrate?.(12);
+      setSelectedClip(clip.id);
+      setMoveDrag({
+        clipId: clip.id,
+        trackId,
+        startX,
+        origStartUs: clip.startUs,
+        durationUs: clip.durationUs,
+        previewStartUs: clip.startUs,
+      });
+    }, LIFT_DELAY_MS);
+  };
+
+  useEffect(() => {
+    if (!moveDrag) return;
+    const onMove = (ev: PointerEvent) => {
+      const cur = moveDragRef.current;
+      if (!cur) return;
+      const deltaUs = ((ev.clientX - cur.startX) / pxPerSec) * 1e6;
+      const store = useEditorStore.getState();
+      const track = store.project.tracks.find((t) => t.id === cur.trackId);
+      if (!track) return;
+      let next = Math.max(0, cur.origStartUs + deltaUs);
+      if (store.snapEnabled) {
+        const points = collectSnapPoints(store.project, {
+          playheadUs: store.playheadUs,
+          excludeClipIds: [cur.clipId],
+        });
+        next = resolveClipSnap(next, cur.durationUs, points, snapThresholdUs(pxPerSec / 1e6)).us;
+      }
+      // Same truthful preview the desktop row uses: the clip stops at a
+      // neighbour's edge instead of appearing to stack and jumping on release.
+      next = findClosestFreeStartUs(track.clips, next, cur.durationUs, cur.clipId);
+      setMoveDrag({ ...cur, previewStartUs: next });
+    };
+    const onUp = () => {
+      const cur = moveDragRef.current;
+      setMoveDrag(null);
+      if (!cur) return;
+      // ONE command per gesture, like every other drag in the app.
+      if (cur.previewStartUs !== cur.origStartUs) {
+        useEditorStore.getState().moveClip(cur.clipId, cur.previewStartUs);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [moveDrag, pxPerSec]);
+
   // Lane Tap vs Scroll detection
   const handleLanePointerDown = (e: React.PointerEvent) => {
     pointerStartPos.current = { x: e.clientX, y: e.clientY };
@@ -321,14 +429,33 @@ export default function MobileScrubber() {
     }
   };
 
-  const handleClipPointerDown = (e: React.PointerEvent, clipId: string) => {
-    clipPointerStart.current = { id: clipId, x: e.clientX, y: e.clientY };
+  const handleClipPointerDown = (
+    e: React.PointerEvent,
+    clip: ClipModel,
+    trackId: string,
+    locked: boolean,
+  ) => {
+    clipPointerStart.current = { id: clip.id, x: e.clientX, y: e.clientY };
+    if (!locked) armLift(e, clip, trackId);
+  };
+
+  const handleClipPointerMove = (e: React.PointerEvent) => {
+    const start = clipPointerStart.current;
+    if (!start || moveDragRef.current) return;
+    // Enough travel before the delay elapses means the finger is scrolling,
+    // not settling — let the scroll have it.
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > LIFT_CANCEL_PX) {
+      cancelLift();
+    }
   };
 
   const handleClipPointerUp = (e: React.PointerEvent, clipId: string) => {
+    cancelLift();
     const start = clipPointerStart.current;
     clipPointerStart.current = null;
     if (!start || start.id !== clipId) return;
+    // A lift already handled this gesture; releasing must not re-fire as a tap.
+    if (moveDragRef.current) return;
 
     const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
     if (dist < 6) {
@@ -509,7 +636,8 @@ export default function MobileScrubber() {
               // While a trim handle is dragged, show the preview geometry —
               // the store still holds the pre-drag values until pointer-up.
               const preview = c.id === trimPreview?.clipId ? trimPreview : null;
-              const shownStartUs = preview?.startUs ?? c.startUs;
+              const lifted = moveDrag?.clipId === c.id ? moveDrag : null;
+              const shownStartUs = lifted?.previewStartUs ?? preview?.startUs ?? c.startUs;
               const shownDurationUs = preview?.durationUs ?? c.durationUs;
               const clipLeft = (shownStartUs / 1e6) * pxPerSec;
               const clipWidth = Math.max(12, (shownDurationUs / 1e6) * pxPerSec - 2);
@@ -521,8 +649,10 @@ export default function MobileScrubber() {
                   data-clip-id={c.id}
                   role="button"
                   tabIndex={0}
-                  onPointerDown={(e) => handleClipPointerDown(e, c.id)}
+                  onPointerDown={(e) => handleClipPointerDown(e, c, t.id, !!t.locked)}
+                  onPointerMove={handleClipPointerMove}
                   onPointerUp={(e) => handleClipPointerUp(e, c.id)}
+                  onPointerCancel={cancelLift}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedClip(c.id);
@@ -533,6 +663,9 @@ export default function MobileScrubber() {
                     selected
                       ? "z-30 ring-2 ring-primary shadow-lg"
                       : "ring-1 ring-white/10 active:ring-white/25",
+                    // In hand: raised and translucent, so the lane beneath
+                    // stays readable while you place it.
+                    lifted && "z-40 scale-[1.03] opacity-80 shadow-2xl",
                   )}
                   style={{
                     left: clipLeft,
@@ -540,6 +673,7 @@ export default function MobileScrubber() {
                     top: topY,
                     height: info.h,
                     background: theme.fill,
+                    touchAction: lifted ? "none" : undefined,
                   }}
                 >
                   {/* Top accent border */}

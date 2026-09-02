@@ -175,6 +175,12 @@ export interface EditorUIState {
   groupDragDeltaUs: number | null;
   /** Lane-to-be, rendered while a drag would land on a new layer. Transient. */
   phantomLane: PhantomLane | null;
+  /** In-flight import, so the library can show what is coming and how far
+   *  along it is. Null when nothing is importing. */
+  importQueue: { total: number; done: number; names: string[] } | null;
+  /** Lanes collapsed to a reference strip. UI-only: which lanes you want thin
+   *  on a small screen is a view preference, not a property of the edit. */
+  collapsedTrackIds: string[];
   /** Asset currently being dragged out of the Media panel. HTML5 drag data is
    *  not readable during `dragover` in every engine, so the id is parked here
    *  on `dragstart` — that is what lets the drop preview be truthful. */
@@ -317,6 +323,7 @@ export interface EditorStore extends EditorUIState {
   setTimelineDragPreview(preview: TimelineDragPreview | null): void;
   setPhantomLane(lane: PhantomLane | null): void;
   setDraggingAsset(assetId: string | null): void;
+  toggleTrackCollapsed(trackId: string): void;
   /** Moves an existing clip onto a NEW lane of its own kind, as one command. */
   moveClipToNewTrack(clipId: string, startUs: number): void;
   toggleSnapping(): void;
@@ -492,6 +499,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   groupDragDeltaUs: null,
   phantomLane: null,
   draggingAssetId: null,
+  collapsedTrackIds: [],
+  importQueue: null,
    snapEnabled: true,
    activeSnapUs: null,
    clipboard: null,
@@ -647,6 +656,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         /\.(mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|jpe?g|png|webp|gif|avif)$/i.test(f.name),
     );
     const imported: MediaAsset[] = [];
+    if (files.length === 0) return imported;
+    // Smallest first: a 4GB video should not hold up the three stills behind
+    // it, and the user can start working the moment anything lands.
+    files.sort((a, b) => a.size - b.size);
+    // Announced BEFORE the first decode. Import is serial and can take tens of
+    // seconds; with no state at all the panel simply sat there and people
+    // clicked Import a second time.
+    set({
+      importQueue: { total: files.length, done: 0, names: files.map((f) => f.name) },
+    });
     for (const file of files) {
       const importStartedMs = performance.now();
       assetImportStarted(file);
@@ -676,7 +695,28 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         get().showToast(
           err instanceof Error ? err.message : `Couldn't import ${file.name}`,
         );
+      } finally {
+        const q = get().importQueue;
+        if (q) {
+          set({
+            importQueue: {
+              ...q,
+              done: q.done + 1,
+              names: q.names.filter((n) => n !== file.name),
+            },
+          });
+        }
       }
+    }
+    set({ importQueue: null });
+    // Files the type filter rejected used to vanish without a word.
+    const rejected = Array.from(fileList).length - files.length;
+    if (rejected > 0) {
+      get().showToast(
+        rejected === 1
+          ? "One file was skipped — unsupported format"
+          : `${rejected} files were skipped — unsupported format`,
+      );
     }
     return imported;
   },
@@ -1389,6 +1429,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setDraggingAsset(assetId) {
     set({ draggingAssetId: assetId });
+  },
+
+  toggleTrackCollapsed(trackId) {
+    const ids = get().collapsedTrackIds;
+    set({
+      collapsedTrackIds: ids.includes(trackId)
+        ? ids.filter((id) => id !== trackId)
+        : [...ids, trackId],
+    });
   },
 
   moveClipToNewTrack(clipId, startUs) {

@@ -7,7 +7,7 @@ import { MediaEngine } from "@/lib/media/MediaEngine";
 import { renderProject } from "@/lib/render/Compositor";
 import { hitTestMediaClipAtPoint } from "@/lib/render/previewGeometry";
 import TransformGizmo from "./TransformGizmo";
-import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { getActiveClips, projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { recordPerformance } from "@/lib/performance/devTrace";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
@@ -37,6 +37,8 @@ export default function VideoPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
+  /** True while the frame on screen is stale because nothing could decode. */
+  const [awaitingMedia, setAwaitingMedia] = useState(false);
   const project = useEditorStore((s) => s.project);
   const playhead = useEditorStore((s) => s.playheadUs);
   const isPlaying = useEditorStore((s) => s.isPlaying);
@@ -93,6 +95,32 @@ export default function VideoPreview() {
       const startedAt = performance.now();
       const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) return;
+
+      /**
+       * Hold the last good frame rather than painting black.
+       *
+       * The compositor's two-phase render is atomic, so it never shows a
+       * HALF-composed frame — but it cannot prevent an entirely empty one.
+       * When every visible media clip resolves null (a fast scrub across
+       * freshly imported footage, or the moments after a reload before
+       * sessions open) it painted background only, and black reads as a
+       * broken decode rather than as waiting.
+       *
+       * Skipping the paint keeps the previous frame on screen, which is what
+       * makes a late update read as smooth. Perceived latency is governed by
+       * what you show while waiting, not by the length of the wait.
+       */
+      const mediaClips = getActiveClips(project, timeUs).filter(
+        (a) => a.track.type === "video" && a.clip.assetId,
+      );
+      const ready = mediaClips.filter((a) =>
+        MediaEngine.hasSession(a.clip.assetId!),
+      ).length;
+      if (mediaClips.length > 0 && ready === 0) {
+        setAwaitingMedia(true);
+        return;
+      }
+      setAwaitingMedia(false);
 
       await renderProject(ctx, project, timeUs, {
         resolveFrame: (assetId, sourceTimeUs) => {
@@ -187,6 +215,16 @@ export default function VideoPreview() {
 
   return (
     <div className="stage-backdrop relative flex min-h-0 flex-1 select-none flex-col items-center justify-center gap-2 sm:gap-4 p-2 sm:p-5">
+      {/* Held-frame hint. A hairline rather than a spinner over the picture:
+          the frame below is real, just one moment behind. */}
+      {awaitingMedia && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden"
+        >
+          <div className="h-full w-1/3 animate-[slide_1.1s_ease-in-out_infinite] bg-primary/70" />
+        </div>
+      )}
       {/* Stage */}
       <div
         ref={frameRef}

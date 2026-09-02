@@ -539,3 +539,9 @@ input[type="range"]:disabled {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Indeterminate sweep for the preview's held-frame hint (INV-RENDER-006). */
+@keyframes slide {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
