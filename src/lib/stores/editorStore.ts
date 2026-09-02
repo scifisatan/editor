@@ -175,6 +175,10 @@ export interface EditorUIState {
   groupDragDeltaUs: number | null;
   /** Lane-to-be, rendered while a drag would land on a new layer. Transient. */
   phantomLane: PhantomLane | null;
+  /** Asset currently being dragged out of the Media panel. HTML5 drag data is
+   *  not readable during `dragover` in every engine, so the id is parked here
+   *  on `dragstart` — that is what lets the drop preview be truthful. */
+  draggingAssetId: string | null;
   /** Whether clip drags latch onto neighbouring edges and the playhead. */
   snapEnabled: boolean;
   /** Timeline position of the snap currently holding a drag, for the
@@ -312,6 +316,7 @@ export interface EditorStore extends EditorUIState {
   setDropTargetTrack(trackId: string | null): void;
   setTimelineDragPreview(preview: TimelineDragPreview | null): void;
   setPhantomLane(lane: PhantomLane | null): void;
+  setDraggingAsset(assetId: string | null): void;
   /** Moves an existing clip onto a NEW lane of its own kind, as one command. */
   moveClipToNewTrack(clipId: string, startUs: number): void;
   toggleSnapping(): void;
@@ -486,6 +491,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   timelineDragPreview: null,
   groupDragDeltaUs: null,
   phantomLane: null,
+  draggingAssetId: null,
    snapEnabled: true,
    activeSnapUs: null,
    clipboard: null,
@@ -1379,6 +1385,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setPhantomLane(lane) {
     set({ phantomLane: lane });
+  },
+
+  setDraggingAsset(assetId) {
+    set({ draggingAssetId: assetId });
   },
 
   moveClipToNewTrack(clipId, startUs) {

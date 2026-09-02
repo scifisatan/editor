@@ -769,17 +769,18 @@ function NewLaneDropZone({
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           setHover(true);
-          // The asset id is readable during dragover in Chrome but not in
-          // every engine, so the phantom shows the lane and a neutral label
-          // rather than guessing at the asset's name and duration.
-          useEditorStore.getState().setPhantomLane({
-            trackType: "video",
+          const store = useEditorStore.getState();
+          const asset = store.draggingAssetId
+            ? store.project.mediaAssets.find((a) => a.id === store.draggingAssetId)
+            : undefined;
+          store.setPhantomLane({
+            trackType: asset?.type === "audio" ? "audio" : "video",
             startUs: Math.max(
               0,
               (e.clientX - e.currentTarget.getBoundingClientRect().left) / pxPerUs,
             ),
-            durationUs: 3_000_000,
-            label: "New clip",
+            durationUs: asset?.metadata.durationUs || 3_000_000,
+            label: asset?.name ?? "New clip",
           });
         }}
         onDragLeave={() => {

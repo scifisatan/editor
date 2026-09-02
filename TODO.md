@@ -77,13 +77,26 @@ shipping eight changes that can only be eyeballed.
 
 | # | Issue | Status | Verified by |
 |---|---|---|---|
-| 05 | Mobile cannot move a clip at all — no drag, no lane change | blocked | browser |
-| 09 | Library→timeline drags show no landing preview (HTML5 DnD can't reach `timelineDragPreview`); it's the first drag any user performs | blocked | browser |
-| 13 | Scrubbing into undecoded media paints the background — black reads as broken, not loading | blocked | browser |
-| 19 | Selection ring is 1.5px in the track's own hue; multi-select has no aggregate signal | blocked | browser |
-| 24 | Trim handles are hover-only and 10px wide; on a short clip they cover it entirely | blocked | browser |
+| 19 | Selection ring was 1.5px in the track's own hue | **done** | browser ✅ |
+| 24 | Trim handles were hover-only and a fixed 10px; on a short clip they covered it | **done** | browser ✅ |
+| 09 | Library→timeline drags showed no landing preview | **done** | browser ◐ |
+| 05 | Mobile cannot move a clip at all — no drag, no lane change | todo | browser |
+| 13 | Scrubbing into undecoded media paints the background — black reads as broken, not loading | todo | browser |
 
 Finding 21 moved into Move 2 — the phantom lane resolved it as a side effect.
+
+**The browser tier turned out to be reachable after all.** `PLAN-P0-1` (one true
+port) was the only thing blocking it: with 5173 pinned, the app can be driven
+directly, and in dev Vite serves ES modules so
+`await import('/src/lib/stores/editorStore.ts')` hands you the live store — no
+`window.reelcut` shim required. That is most of `PLAN-P0-4` step 1's value for
+free. **Caveat:** after an HMR update the store module is re-created, so a
+handle taken before the edit writes to a different instance than the components
+read. Re-import after every edit, or hard-reload, or you will chase ghosts.
+
+`browser ✅` = observed working. `browser ◐` = the handler was proven to execute
+with correct values and the rendering was proven separately, but not the two
+joined by a real OS drag.
 
 ---
 

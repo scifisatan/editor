@@ -10,6 +10,7 @@ import type {
 import {
   canPlaceClipOnTrack,
   findClosestFreeStartUs,
+  findFreeStartUs,
   resolveGroupMoveUs,
 } from "@/lib/editor/timeline/TimelineOperations";
 import {
@@ -40,6 +41,13 @@ export { TRACK_HEIGHTS };
  * click from a gizmo drag; the mobile scrubber uses 6px for tap-vs-scroll.
  */
 const DRAG_THRESHOLD_PX = 4;
+
+/** Widest a trim grip gets. It shrinks to a third of narrow clips. */
+const TRIM_HANDLE_WIDTH_PX = 12;
+/** Below this a clip is move-only — two grips would leave no body to grab. */
+const MIN_TRIMMABLE_WIDTH_PX = 26;
+/** Stand-in length for a still, or an asset whose duration is not known yet. */
+const DEFAULT_PREVIEW_DURATION_US = 3_000_000;
 
 interface DragState {
   clipId: string;
@@ -444,6 +452,7 @@ export default function TimelineTrackRow({
         const kind = e.dataTransfer.types;
         const carriesMedia =
           kind.includes("text/x-asset-id") || kind.includes("Files");
+
         if (track.type === "video" && !track.locked && carriesMedia) {
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
@@ -455,21 +464,50 @@ export default function TimelineTrackRow({
           const landsOnClip = track.clips.some(
             (c) => us > c.startUs && us < c.startUs + c.durationUs,
           );
-          useEditorStore.getState().setPhantomLane(
-            landsOnClip
-              ? {
-                  trackType: "video",
-                  startUs: us,
-                  durationUs: 3_000_000,
-                  label: "New clip",
-                }
-              : null,
-          );
+          const store = useEditorStore.getState();
+          // The asset was parked on dragstart, so the preview can be truthful
+          // about length and name instead of guessing at both.
+          const asset = store.draggingAssetId
+            ? store.project.mediaAssets.find((a) => a.id === store.draggingAssetId)
+            : undefined;
+          const durationUs =
+            asset?.metadata.durationUs || DEFAULT_PREVIEW_DURATION_US;
+          const label = asset?.name ?? "New clip";
+
+          if (landsOnClip) {
+            store.setTimelineDragPreview(null);
+            store.setPhantomLane({
+              trackType: "video",
+              startUs: us,
+              durationUs,
+              label,
+            });
+            return;
+          }
+          store.setPhantomLane(null);
+          // The landing position, corrected the same way the drop will
+          // correct it. This is the first drag any new user performs, and
+          // until now it was the one with no landing preview at all.
+          store.setTimelineDragPreview({
+            clipId: "__incoming__",
+            sourceTrackId: track.id,
+            targetTrackId: track.id,
+            startUs: findFreeStartUs(track.clips, us, durationUs),
+            durationUs,
+            label,
+          });
         }
       }}
-      onDragLeave={() => useEditorStore.getState().setPhantomLane(null)}
+      onDragLeave={() => {
+        const store = useEditorStore.getState();
+        store.setPhantomLane(null);
+        store.setTimelineDragPreview(null);
+      }}
       onDrop={(e) => {
-        useEditorStore.getState().setPhantomLane(null);
+        const store = useEditorStore.getState();
+        store.setPhantomLane(null);
+        store.setTimelineDragPreview(null);
+        store.setDraggingAsset(null);
         if (track.type !== "video" || track.locked) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
@@ -545,6 +583,14 @@ export default function TimelineTrackRow({
         const gain = clip.gain ?? 1;
         const muted = track.type === "audio" && gain === 0;
 
+        // Never let the two grips eat the whole clip: at the old fixed 10px a
+        // short clip was two handles and no middle, so aiming for one selected
+        // the clip instead.
+        const handleWidth = Math.max(
+          6,
+          Math.min(TRIM_HANDLE_WIDTH_PX, Math.floor(width / 3)),
+        );
+
         return (
           <div
             key={clip.id}
@@ -558,8 +604,12 @@ export default function TimelineTrackRow({
               left,
               width,
               background: theme.fill,
+              // Selection is drawn in the PRIMARY colour, not the track's own
+              // hue. At 1.5px of track colour against track-coloured chrome
+              // and a filmstrip, "selected" was competing with the one channel
+              // already spent on saying what kind of lane this is.
               boxShadow: selected
-                ? `inset 0 0 0 1.5px ${theme.color}, 0 0 0 1px var(--bg), 0 4px 14px -4px rgba(0,0,0,0.8)`
+                ? `inset 0 0 0 2px var(--cobalt), 0 0 0 1px var(--bg), 0 6px 18px -6px rgba(0,0,0,0.9)`
                 : `inset 0 0 0 1px rgba(255,255,255,0.07)`,
               opacity: isDraggingThis || followsGroup ? 0.9 : 1,
               cursor: "grab",
@@ -642,9 +692,24 @@ export default function TimelineTrackRow({
               </span>
             )}
 
-            {/* Trim handles */}
-            <TrimHandle side="start" onPointerDown={(e) => beginDrag(e, clip, "trim-start")} />
-            <TrimHandle side="end" onPointerDown={(e) => beginDrag(e, clip, "trim-end")} />
+            {/* Trim handles. Below ~26px a clip has no room to host two grips
+                AND a body to grab, so it becomes move-only — trimming
+                something that small is a zoom operation, and ⌘-wheel now
+                makes zooming cheap. */}
+            {width >= MIN_TRIMMABLE_WIDTH_PX && (
+              <>
+                <TrimHandle
+                  side="start"
+                  widthPx={handleWidth}
+                  onPointerDown={(e) => beginDrag(e, clip, "trim-start")}
+                />
+                <TrimHandle
+                  side="end"
+                  widthPx={handleWidth}
+                  onPointerDown={(e) => beginDrag(e, clip, "trim-end")}
+                />
+              </>
+            )}
           </div>
         );
       })}
@@ -678,16 +743,22 @@ export default function TimelineTrackRow({
 /** Edge grip revealed on hover — the bar is the affordance, not the cursor. */
 function TrimHandle({
   side,
+  widthPx,
   onPointerDown,
 }: {
   side: "start" | "end";
+  widthPx: number;
   onPointerDown: (e: React.PointerEvent) => void;
 }) {
   return (
     <div
       onPointerDown={onPointerDown}
+      style={{ width: widthPx }}
       className={cx(
-        "absolute inset-y-0 flex w-2.5 items-center justify-center opacity-0 transition-opacity duration-150",
+        "absolute inset-y-0 flex items-center justify-center opacity-0",
+        // 100ms rather than instant: passing the pointer across a dense
+        // timeline used to strobe every clip it crossed.
+        "transition-opacity duration-100",
         "bg-black/45 group-hover:opacity-100",
         side === "start" ? "left-0 cursor-w-resize" : "right-0 cursor-e-resize",
       )}

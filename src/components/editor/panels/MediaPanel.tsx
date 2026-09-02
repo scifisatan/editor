@@ -285,6 +285,16 @@ function AssetCard({
           // the asset id; the receiving track row resolves the drop time.
           e.dataTransfer.setData("text/x-asset-id", asset.id);
           e.dataTransfer.effectAllowed = "copy";
+          // Parked in the store as well, because `dragover` cannot read
+          // dataTransfer data in every engine — and without knowing WHICH
+          // asset, the drop preview cannot show its real length or name.
+          useEditorStore.getState().setDraggingAsset(asset.id);
+        }}
+        onDragEnd={() => {
+          const store = useEditorStore.getState();
+          store.setDraggingAsset(null);
+          store.setPhantomLane(null);
+          store.setTimelineDragPreview(null);
         }}
         aria-label={`Add ${asset.name} to timeline`}
         title="Click to add at the playhead, or drag onto a timeline lane"
