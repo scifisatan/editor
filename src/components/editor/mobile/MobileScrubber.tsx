@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import {
+  anchoredScrollLeft,
+  timeAtViewportPx,
+} from "@/lib/editor/timeline/TimelineViewport";
 import { TRACK_THEME, groupOf } from "../timeline/trackTheme";
 import { cx } from "@/components/ui";
 import {
@@ -29,6 +33,17 @@ const GRAPHIC_H = 28;
 const AUDIO_H = 32;
 const GAP = 4;
 const TAIL_PAD = 100;
+
+/**
+ * Pinch-zoom bounds, in px per second.
+ *
+ * The floor used to be the ONLY scale available on a long project, and at
+ * 48px/s one frame at 30fps is 1.6pt against a 16pt trim handle — a precise
+ * cut was not merely awkward, it was unreachable. The ceiling puts a frame at
+ * roughly 20pt, which is a comfortable touch target.
+ */
+const MIN_PX_PER_SEC = 24;
+const MAX_PX_PER_SEC = 600;
 
 interface TrimDragState {
   clipId: string;
@@ -86,10 +101,23 @@ export default function MobileScrubber() {
     return () => window.removeEventListener("resize", measure);
   }, []);
 
-  const pxPerSec = useMemo(() => {
+  /**
+   * Scale is STATE once the user has pinched, not a derived value.
+   *
+   * Deriving it from viewport width and project duration meant the timeline
+   * silently rescaled as a side effect of editing (duration is in the
+   * denominator) and again on every rotation, so clips the user had a spatial
+   * memory of moved and resized without being touched. Fit-to-project is now
+   * only the starting point.
+   */
+  const [pinchPxPerSec, setPinchPxPerSec] = useState<number | null>(null);
+
+  const fitPxPerSec = useMemo(() => {
     if (!viewportW || durationSec <= 0) return 60;
     return Math.max(48, Math.min(140, (viewportW - 32) / Math.max(durationSec, 0.5)));
   }, [viewportW, durationSec]);
+
+  const pxPerSec = pinchPxPerSec ?? fitPxPerSec;
 
   /**
    * Lane stacking: media lanes first (46px), graphics lanes (28px), audio lanes (32px).
@@ -132,6 +160,94 @@ export default function MobileScrubber() {
       }
     }
   }, [playheadUs, isPlaying, pxPerSec]);
+
+  /* ------------------------------------------------- pinch zoom + anchor */
+
+  /** Time held still across a scale change. Set for the duration of a pinch
+   *  (the midpoint between the fingers), null everywhere else. */
+  const pinchAnchorRef = useRef<number | null>(null);
+  const prevPxPerSecRef = useRef(pxPerSec);
+
+  /**
+   * Any change of scale — a pinch, or a rotation that moves `fitPxPerSec` —
+   * keeps a reference time where it was. Without this, turning the phone
+   * landscape for more room rescaled the timeline and left `scrollLeft`
+   * pointing at a different moment entirely.
+   */
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const fromPxPerSec = prevPxPerSecRef.current;
+    prevPxPerSecRef.current = pxPerSec;
+    if (!el || fromPxPerSec === pxPerSec) return;
+    const fromPxPerUs = fromPxPerSec / 1e6;
+    const anchorUs =
+      pinchAnchorRef.current ??
+      timeAtViewportPx(el.clientWidth / 2, {
+        scrollLeft: el.scrollLeft,
+        pxPerUs: fromPxPerUs,
+      });
+    el.scrollLeft = anchoredScrollLeft(anchorUs, {
+      scrollLeft: el.scrollLeft,
+      fromPxPerUs,
+      toPxPerUs: pxPerSec / 1e6,
+    });
+  }, [pxPerSec]);
+
+  /**
+   * Two-finger pinch scales the lanes. Registered natively and non-passively:
+   * the browser's own page zoom has to be preventDefault-ed, and React's
+   * synthetic touch handlers are passive so they cannot.
+   *
+   * One finger is left entirely alone, so native momentum scrolling through
+   * the project is untouched.
+   */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const spread = (t: TouchList) =>
+      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    let startSpread = 0;
+    let startPxPerSec = 0;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      startSpread = spread(e.touches);
+      startPxPerSec = pxPerSec;
+      const rect = el.getBoundingClientRect();
+      const midX =
+        (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      pinchAnchorRef.current = timeAtViewportPx(midX, {
+        scrollLeft: el.scrollLeft,
+        pxPerUs: pxPerSec / 1e6,
+      });
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || startSpread <= 0) return;
+      e.preventDefault();
+      const next = (startPxPerSec * spread(e.touches)) / startSpread;
+      setPinchPxPerSec(
+        Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_SEC, next)),
+      );
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length >= 2) return;
+      startSpread = 0;
+      pinchAnchorRef.current = null;
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd);
+    el.addEventListener("touchcancel", onTouchEnd);
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [pxPerSec]);
 
   // Ruler Scrubbing & Auto-pan
   const scrubToClientX = (clientX: number) => {
@@ -312,6 +428,18 @@ export default function MobileScrubber() {
             <IconMagnet size={11} />
             <span>Snap {snapEnabled ? "On" : "Off"}</span>
           </button>
+
+          {/* Only exists once a pinch has left fit-to-project. Getting back to
+              an overview of the whole edit is otherwise a long pinch out. */}
+          {pinchPxPerSec !== null && (
+            <button
+              onClick={() => setPinchPxPerSec(null)}
+              className="flex h-5 items-center rounded border border-line-subtle bg-surface-2 px-1.5 text-[10px] font-medium text-ink-faint transition-colors hover:text-ink-muted"
+              aria-label="Fit timeline to project"
+            >
+              Fit
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

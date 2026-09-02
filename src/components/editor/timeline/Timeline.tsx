@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import TimelineRuler from "./TimelineRuler";
 import TimelineTrackRow from "./TimelineTrackRow";
 import TimelinePlayhead from "./TimelinePlayhead";
 import { projectDurationUs, findClip } from "@/lib/editor/timeline/TimelineEngine";
 import { canMergeCaptions, canSplitAt } from "@/lib/editor/timeline/TimelineOperations";
+import {
+  anchoredScrollLeft,
+  timeAtViewportPx,
+} from "@/lib/editor/timeline/TimelineViewport";
 import { TOOLBAR_ITEMS, resolveSelectionKind } from "./toolbarConfig";
 import {
   GUTTER_WIDTH,
@@ -192,14 +196,112 @@ export default function Timeline({ height }: { height: number }) {
     return resolveSelectionKind(found?.clip ?? null, found?.track.type ?? null);
   })();
 
-  // Auto-scroll to keep the playhead visible during playback.
+  /* ------------------------------------------------------- anchored zoom */
+
+  /**
+   * Zoom holds a reference time still instead of pivoting on the origin.
+   *
+   * The anchor has to be sampled BEFORE the scale changes and applied AFTER
+   * the new content width has been laid out, so it rides across the render in
+   * a ref and lands in a layout effect — reading `pxPerUs` there rather than
+   * the value we asked for, because the store clamps zoom to 12–300.
+   */
+  const pendingAnchor = useRef<{ anchorUs: number; fromPxPerUs: number } | null>(
+    null,
+  );
+
+  const zoomTo = useCallback((nextZoom: number, anchorViewportPx?: number) => {
+    const scroller = scrollRef.current;
+    if (scroller) {
+      // Default anchor is the playhead when it is on screen — that is what the
+      // user is working on — and the viewport centre otherwise.
+      const playheadViewportPx =
+        GUTTER_WIDTH + playheadUs * pxPerUs - scroller.scrollLeft;
+      const playheadVisible =
+        playheadViewportPx >= GUTTER_WIDTH &&
+        playheadViewportPx <= scroller.clientWidth;
+      const viewportPx =
+        anchorViewportPx ??
+        (playheadVisible
+          ? playheadViewportPx
+          : (GUTTER_WIDTH + scroller.clientWidth) / 2);
+      pendingAnchor.current = {
+        anchorUs: timeAtViewportPx(viewportPx, {
+          scrollLeft: scroller.scrollLeft,
+          pxPerUs,
+          gutterPx: GUTTER_WIDTH,
+        }),
+        fromPxPerUs: pxPerUs,
+      };
+    }
+    setZoom(nextZoom);
+  }, [pxPerUs, playheadUs, setZoom]);
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const pending = pendingAnchor.current;
+    pendingAnchor.current = null;
+    if (!scroller || !pending || pending.fromPxPerUs === pxPerUs) return;
+    scroller.scrollLeft = anchoredScrollLeft(pending.anchorUs, {
+      scrollLeft: scroller.scrollLeft,
+      fromPxPerUs: pending.fromPxPerUs,
+      toPxPerUs: pxPerUs,
+    });
+  }, [pxPerUs]);
+
+  /**
+   * Wheel gestures, mapped the way every NLE maps them:
+   *   ⌘/ctrl + wheel → zoom, anchored at the pointer (a trackpad pinch
+   *                    arrives as exactly this event)
+   *   shift + wheel  → pan horizontally
+   *   plain wheel    → native vertical scroll through the lanes, untouched
+   *
+   * Non-passive, because zooming and panning both have to preventDefault:
+   * ⌘+wheel is the browser's own page zoom, and React's synthetic onWheel is
+   * registered passively, so it cannot.
+   */
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        // Exponential in the delta so a trackpad pinch tracks the fingers
+        // instead of accelerating away from them.
+        const factor = Math.exp(-e.deltaY / 220);
+        const rect = scroller.getBoundingClientRect();
+        zoomTo(
+          useEditorStore.getState().zoom * factor,
+          e.clientX - rect.left,
+        );
+        return;
+      }
+      if (e.shiftKey && e.deltaX === 0) {
+        e.preventDefault();
+        scroller.scrollLeft += e.deltaY;
+      }
+    };
+    scroller.addEventListener("wheel", onWheel, { passive: false });
+    return () => scroller.removeEventListener("wheel", onWheel);
+    // `zoomTo` is memoised on the scale it reads, so the listener is rebound
+    // only when that changes — cheap, and it keeps the anchor honest.
+  }, [zoomTo]);
+
+  // Auto-scroll to keep the playhead visible as it moves.
   //
   // The gutter now shares this scroll container and sits sticky over the first
   // GUTTER_WIDTH pixels of the viewport, so "visible" starts there — without
   // that offset the playhead parks itself underneath the track names.
+  //
+  // Gated on the playhead ACTUALLY having moved: this effect also depends on
+  // pxPerUs, so without the guard it fired on every zoom and yanked the view
+  // back to the playhead, undoing the anchoring above.
+  const lastPlayheadRef = useRef(playheadUs);
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller) return;
+    const moved = lastPlayheadRef.current !== playheadUs;
+    lastPlayheadRef.current = playheadUs;
+    if (!scroller || !moved) return;
     const x = GUTTER_WIDTH + playheadUs * pxPerUs;
     const viewLeft = scroller.scrollLeft + GUTTER_WIDTH;
     const viewRight = scroller.scrollLeft + scroller.clientWidth - 80;
@@ -253,14 +355,14 @@ export default function Timeline({ height }: { height: number }) {
             icon={<IconMinus size={14} />}
             size="sm"
             tooltipSide="top"
-            onClick={() => setZoom(zoom / 1.4)}
+            onClick={() => zoomTo(zoom / 1.4)}
           />
           <Slider
             aria-label="Timeline zoom"
             min={12}
             max={300}
             value={zoom}
-            onValueChange={(v) => setZoom(Array.isArray(v) ? v[0] : v)}
+            onValueChange={(v) => zoomTo(Array.isArray(v) ? v[0] : v)}
             // The −/+ buttons beside it still zoom, so on a narrow window the
             // slider is the affordance to drop rather than the capability.
             className="hidden w-24 min-w-12 shrink lg:block"
@@ -270,7 +372,7 @@ export default function Timeline({ height }: { height: number }) {
             icon={<IconPlus size={14} />}
             size="sm"
             tooltipSide="top"
-            onClick={() => setZoom(zoom * 1.4)}
+            onClick={() => zoomTo(zoom * 1.4)}
           />
         </div>
 
