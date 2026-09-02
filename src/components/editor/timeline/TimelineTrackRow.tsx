@@ -10,6 +10,7 @@ import type {
 import {
   canPlaceClipOnTrack,
   findClosestFreeStartUs,
+  resolveGroupMoveUs,
 } from "@/lib/editor/timeline/TimelineOperations";
 import {
   collectSnapPoints,
@@ -82,6 +83,9 @@ export default function TimelineTrackRow({
   const theme = TRACK_THEME[track.type];
   const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
   const timelineDragPreview = useEditorStore((s) => s.timelineDragPreview);
+  // Every row reads the same live offset, which is how a multi-clip drag moves
+  // clips on lanes the pointer never touches.
+  const groupDragDeltaUs = useEditorStore((s) => s.groupDragDeltaUs);
   const isDropTarget = dropTargetTrackId === track.id;
   const ghostPreview =
     timelineDragPreview?.targetTrackId === track.id
@@ -124,9 +128,27 @@ export default function TimelineTrackRow({
     // them per pointermove would let a clip snap to the edge it is itself
     // creating as it moves.
     const store = useEditorStore.getState();
+    /**
+     * A drag that starts on a member of a multi-selection moves the WHOLE
+     * selection — anything else makes "selected" mean one thing for Delete and
+     * Duplicate and another for Drag. Frozen at drag start so a stray
+     * selection change mid-gesture cannot retarget it.
+     *
+     * Cross-lane moves stay single-clip: dropping a selection that spans three
+     * lanes onto one lane has no obvious meaning, and guessing at one is worse
+     * than declining.
+     */
+    const groupIds =
+      mode === "move" &&
+      selectedClipIds.length > 1 &&
+      selectedClipIds.includes(clip.id)
+        ? [...selectedClipIds]
+        : null;
     const points = collectSnapPoints(store.project, {
       playheadUs: store.playheadUs,
-      excludeClipIds: [clip.id],
+      // Every clip that is moving has to be excluded, or the group snaps to
+      // an edge it is carrying along with it.
+      excludeClipIds: groupIds ?? [clip.id],
     });
     const thresholdUs = snapThresholdUs(pxPerUs);
     const dragLabel =
@@ -190,7 +212,25 @@ export default function TimelineTrackRow({
       let nextDur = cur.origDurationUs;
       let snappedAtUs: number | null = null;
 
-      if (mode === "move") {
+      if (mode === "move" && groupIds) {
+        // The dragged clip leads: it snaps, and the offset it ends up with is
+        // applied rigidly to the rest.
+        let desiredStart = Math.max(0, cur.origStartUs + deltaUs);
+        if (snappingOn()) {
+          const result = resolveClipSnap(desiredStart, nextDur, points, thresholdUs);
+          desiredStart = result.us;
+          snappedAtUs = result.point?.us ?? null;
+        }
+        const resolved = resolveGroupMoveUs(
+          useEditorStore.getState().project,
+          groupIds,
+          desiredStart - cur.origStartUs,
+        );
+        // The clamp can refuse the snap, so the indicator must not claim one.
+        if (resolved !== desiredStart - cur.origStartUs) snappedAtUs = null;
+        useEditorStore.getState().setGroupDragDelta(resolved);
+        nextStart = cur.origStartUs + resolved;
+      } else if (mode === "move") {
         nextStart = Math.max(0, cur.origStartUs + deltaUs);
         if (snappingOn()) {
           // Both edges compete; the closer one wins.
@@ -270,9 +310,11 @@ export default function TimelineTrackRow({
       dragRef.current = null;
       setDrag(null);
       const store = useEditorStore.getState();
+      const groupDelta = store.groupDragDeltaUs ?? 0;
       store.setDropTargetTrack(null);
       store.setTimelineDragPreview(null);
       store.setActiveSnap(null);
+      store.setGroupDragDelta(null);
       // Never armed: this was a click, not an aborted drag. It commits
       // nothing and is deliberately NOT reported as a drag gesture — every
       // selection would otherwise show up in the drag telemetry.
@@ -289,7 +331,9 @@ export default function TimelineTrackRow({
           cur.previewDurationUs !== cur.origDurationUs ||
           cur.hoverTrackId !== null,
       });
-      if (cur.mode === "move") {
+      if (cur.mode === "move" && groupIds) {
+        if (groupDelta !== 0) store.moveClips(groupIds, groupDelta);
+      } else if (cur.mode === "move") {
         if (cur.hoverTrackId) {
           // Cross-lane drop — retiming rides along in the same command.
           store.moveClipToTrack(
@@ -388,11 +432,20 @@ export default function TimelineTrackRow({
       {track.clips.map((clip) => {
         const isDraggingThis =
           drag !== null && drag.clipId === clip.id;
+        // Selected clips other than the one under the pointer follow the
+        // group offset. Without this the drag looked like it moved one clip
+        // and abandoned the rest — which is exactly what it used to do.
+        const followsGroup =
+          groupDragDeltaUs !== null &&
+          !isDraggingThis &&
+          selectedClipIds.includes(clip.id);
         // During a cross-track drag, leave the source clip where it is and
         // render its translucent stand-in in the destination row instead.
         const startUs = isDraggingThis && !drag!.hoverTrackId
           ? drag!.previewStartUs
-          : clip.startUs;
+          : followsGroup
+            ? clip.startUs + groupDragDeltaUs
+            : clip.startUs;
         const durUs = isDraggingThis ? drag!.previewDurationUs : clip.durationUs;
 
         const left = startUs * pxPerUs;
@@ -428,7 +481,7 @@ export default function TimelineTrackRow({
               boxShadow: selected
                 ? `inset 0 0 0 1.5px ${theme.color}, 0 0 0 1px var(--bg), 0 4px 14px -4px rgba(0,0,0,0.8)`
                 : `inset 0 0 0 1px rgba(255,255,255,0.07)`,
-              opacity: isDraggingThis ? 0.9 : 1,
+              opacity: isDraggingThis || followsGroup ? 0.9 : 1,
               cursor: "grab",
             }}
             onPointerDown={(e) => {

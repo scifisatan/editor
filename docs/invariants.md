@@ -51,6 +51,22 @@ somewhere else, that copy is a bug: replace it with the ID.
   `sourceStartUs + sourceDurationUs` is continuous across the two halves.
 - **Symptom:** A frame is duplicated or dropped at the cut.
 
+### INV-VIEW-001 — A scale change holds a reference time still
+- **Tier:** unit · **Owner:** `lib/editor/timeline/TimelineViewport.ts`,
+  `Timeline.tsx` (`zoomTo`), `MobileScrubber.tsx`
+- **Enforced by:** `tests/unit/timelineViewport.test.ts`
+- **Statement:** Any change to `pxPerUs` / `pxPerSec` is paired with a
+  `scrollLeft` correction that keeps a chosen time at the same viewport
+  position — pointer for wheel zoom, pinch midpoint for touch, playhead or
+  viewport centre otherwise. Never call `setZoom` alone.
+- **Symptom:** Zoom pivoted on the timeline origin, so zooming in on a cut at
+  forty seconds threw it off the right edge. On mobile, `pxPerSec` derives from
+  viewport width, so rotating the phone rescaled the timeline and left the view
+  pointing at a different moment.
+- **Watch for:** effects that also depend on `pxPerUs` and write `scrollLeft`.
+  The playhead auto-follow did, and undid the anchoring on every zoom until it
+  was gated on the playhead having actually moved.
+
 ### INV-TIME-003 — Trims clamp to source duration and `MIN_CLIP_DURATION_US`
 - **Tier:** unit · **Owner:** `TimelineOperations.trimClip`
 - **Enforced by:** `tests/unit/timelineOperations.test.ts`
@@ -277,6 +293,24 @@ somewhere else, that copy is a bug: replace it with the ID.
   reach the same clips by other routes.
 - **Symptom:** A "locked" lane that a user can still edit via the inspector.
 
+### INV-STORE-004 — A multi-clip drag is a rigid translation
+- **Tier:** unit · **Owner:** `TimelineOperations.resolveGroupMoveUs`,
+  `editorStore.moveClips`, `TimelineTrackRow` (`groupIds`)
+- **Enforced by:** `tests/unit/groupMove.test.ts`,
+  `tests/unit/editorStore.test.ts`
+- **Statement:** Every clip in the selection moves by the SAME offset or none
+  of them do. The offset is clamped to the least room any member has against
+  its own lane's unselected neighbours; selected clips are never obstacles to
+  each other. One `execute()` per gesture, so undo restores the group at once.
+- **Symptom:** `beginDrag` used to close over a single clip, so dragging one of
+  three selected clips moved only that one while the other two stayed put —
+  and stayed highlighted. Delete, Duplicate, Copy and Cut all honoured the full
+  selection, so "selected" meant the group for four verbs and one clip for the
+  fifth, and no single rule could be learned.
+- **Do not** fix this by looping `moveClip`: each call re-corrects through
+  `findClosestFreeStartUs` independently, so some members land and others get
+  pushed elsewhere, silently destroying the spacing the selection preserved.
+
 ### INV-STORE-003 — Audio assets route to audio tracks
 - **Tier:** unit · **Owner:** `editorStore.addAssetToTimeline` / `dropAsset*`
 - **Enforced by:** `tests/unit/editorStore.test.ts` — "audio asset routing"
@@ -415,7 +449,8 @@ somewhere else, that copy is a bug: replace it with the ID.
 | File | Invariants |
 |---|---|
 | `lib/editor/model/` | INV-TIME-001 |
-| `lib/editor/timeline/TimelineOperations.ts` | INV-TIME-002/003, INV-CAPTION-001/002/003 |
+| `lib/editor/timeline/TimelineViewport.ts` | INV-VIEW-001 |
+| `lib/editor/timeline/TimelineOperations.ts` | INV-TIME-002/003, INV-CAPTION-001/002/003, INV-STORE-004 |
 | `lib/editor/commands.ts`, `services/commandHistory.ts` | INV-HIST-001…004, INV-RES-004 |
 | `lib/editor/services/mediaLibrary.ts` | INV-RES-001, INV-RES-004 |
 | `lib/editor/services/previewAudio.ts` | INV-AUDIO-004 |
@@ -427,5 +462,5 @@ somewhere else, that copy is a bug: replace it with the ID.
 | `lib/media/audioMix.ts` | INV-AUDIO-002/003 |
 | `lib/media/export/codecStrategy.ts` | INV-EXPORT-001/002 |
 | `lib/media/export/ExportService.ts`, `lib/workers/export.worker.ts` | INV-EXPORT-003, INV-RES-002, INV-LAYER-002 |
-| `lib/stores/editorStore.ts` | INV-STORE-001/002/003, INV-HIST-002, INV-RES-004, INV-LAYER-003 |
+| `lib/stores/editorStore.ts` | INV-STORE-001/002/003/004, INV-HIST-002, INV-RES-004, INV-LAYER-003 |
 | `lib/telemetry/` | INV-TELEM-001/002/003 |

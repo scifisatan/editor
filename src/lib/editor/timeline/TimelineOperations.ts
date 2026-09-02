@@ -97,6 +97,62 @@ export function findClosestFreeStartUs(
   });
 }
 
+/**
+ * The offset a whole selection can actually take, given the one it was asked
+ * for.
+ *
+ * A multi-clip drag is a RIGID translation: every selected clip moves by the
+ * same amount or none of them do. Moving them one at a time through
+ * `findClosestFreeStartUs` would let some land and others get corrected
+ * elsewhere, silently changing the spacing the selection was made to preserve
+ * — which is worse than refusing the move.
+ *
+ * So the result is the desired delta clamped to the least room any member has
+ * in that direction: the gap to its nearest UNSELECTED neighbour on its own
+ * lane, or the origin when moving left. Selected clips are not obstacles to
+ * each other — they are not moving relative to one another.
+ */
+export function resolveGroupMoveUs(
+  project: EditorProject,
+  clipIds: Iterable<string>,
+  desiredDeltaUs: number,
+): number {
+  const moving = new Set(clipIds);
+  if (moving.size === 0 || desiredDeltaUs === 0) return 0;
+  const forward = desiredDeltaUs > 0;
+
+  let room = Infinity; // magnitude, not signed
+  for (const track of project.tracks) {
+    const selected = track.clips.filter((c) => moving.has(c.id));
+    if (selected.length === 0) continue;
+    const others = track.clips.filter((c) => !moving.has(c.id));
+
+    for (const clip of selected) {
+      const startUs = clip.startUs;
+      const endUs = clip.startUs + clip.durationUs;
+      if (forward) {
+        for (const other of others) {
+          if (other.startUs >= endUs) {
+            room = Math.min(room, other.startUs - endUs);
+          }
+        }
+      } else {
+        // The timeline origin is always the last obstacle to the left.
+        room = Math.min(room, startUs);
+        for (const other of others) {
+          const otherEndUs = other.startUs + other.durationUs;
+          if (otherEndUs <= startUs) {
+            room = Math.min(room, startUs - otherEndUs);
+          }
+        }
+      }
+    }
+  }
+
+  const magnitude = Math.min(Math.abs(desiredDeltaUs), room);
+  return forward ? magnitude : -magnitude;
+}
+
 // ---------------------------------------------------------------------------
 // Predicates (H3): validate BEFORE executing so failed operations never
 // reach execute() — the old execute-then-undo rollback destroyed the redo

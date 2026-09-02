@@ -158,6 +158,90 @@ describe("undo/redo history", () => {
   });
 });
 
+describe("group move (INV-STORE-004)", () => {
+  /** Two clips on the base video lane, with a gap and then a blocker. */
+  function laneWithGroup() {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          clips: [
+            { id: "a", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+            { id: "b", startUs: 2e6, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+            { id: "blocker", startUs: 4e6, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+          ],
+        },
+      ],
+    });
+  }
+
+  const clipById = (id: string) =>
+    currentProject().tracks.flatMap((t) => t.clips).find((c) => c.id === id)!;
+
+  it("moves the whole selection by one delta, as ONE undoable command", () => {
+    laneWithGroup();
+    useEditorStore.getState().moveClips(["a", "b"], 500_000);
+
+    expect(clipById("a").startUs).toBe(500_000);
+    expect(clipById("b").startUs).toBe(2_500_000);
+    // One entry, not one per clip — undo has to put the group back at once.
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    useEditorStore.getState().undo();
+    expect(clipById("a").startUs).toBe(0);
+    expect(clipById("b").startUs).toBe(2e6);
+  });
+
+  it("clamps the group so the selection keeps its shape", () => {
+    laneWithGroup();
+    // `b` has 1s before the blocker even though `a` has room for 3s.
+    useEditorStore.getState().moveClips(["a", "b"], 3e6);
+
+    expect(clipById("b").startUs).toBe(3e6);
+    expect(clipById("a").startUs).toBe(1e6);
+    // The gap between them is the whole point of moving them together.
+    expect(clipById("b").startUs - clipById("a").startUs).toBe(2e6);
+  });
+
+  it("does not touch history when the move resolves to nothing", () => {
+    laneWithGroup();
+    useEditorStore.getState().moveClips(["a", "b"], -5e6); // already at origin
+    expect(clipById("a").startUs).toBe(0);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+
+  it("skips clips on locked lanes and moves the rest", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          clips: [{ id: "free", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+        {
+          id: "trk-audio",
+          type: "audio",
+          name: "Audio",
+          locked: true,
+          clips: [{ id: "pinned", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClips(["free", "pinned"], 1e6);
+
+    expect(clipById("free").startUs).toBe(1e6);
+    expect(clipById("pinned").startUs).toBe(0);
+  });
+});
+
 describe("asset removal keeps undo whole (INV-RES-004)", () => {
   beforeEach(() => {
     registeredFiles.clear();

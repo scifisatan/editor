@@ -41,6 +41,7 @@ import {
   mergeCaptionClips as opMergeCaptions,
   moveClip as opMoveClip,
   moveClipToTrack as opMoveClipToTrack,
+  resolveGroupMoveUs,
   moveTrackWithinGroup as opMoveTrackWithinGroup,
   reconcileCaptionWords,
   removeTrack as opRemoveTrack,
@@ -138,6 +139,9 @@ export interface EditorUIState {
   dropTargetTrackId: string | null;
   /** Ghost clip rendered on a compatible destination lane during a drag. */
   timelineDragPreview: TimelineDragPreview | null;
+  /** Offset every SELECTED clip is currently being dragged by, while a
+   *  multi-clip drag is in flight. Transient — null at rest. */
+  groupDragDeltaUs: number | null;
   /** Whether clip drags latch onto neighbouring edges and the playhead. */
   snapEnabled: boolean;
   /** Timeline position of the snap currently holding a drag, for the
@@ -185,6 +189,11 @@ export interface EditorStore extends EditorUIState {
   selectClips(clipIds: string[]): void;
   /** Delete every clip in the current selection as one undoable command. */
   deleteSelectedClips(): void;
+  /** Offset every selected clip by one delta, as ONE undoable command. The
+   *  delta is clamped so the whole selection keeps its shape. */
+  moveClips(clipIds: string[], deltaUs: number): void;
+  /** Transient multi-drag offset the track rows render against. */
+  setGroupDragDelta(deltaUs: number | null): void;
   setZoom(zoom: number): void;
   setLayoutMode(mode: LayoutMode): void;
   showToast(message: string): void;
@@ -402,6 +411,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   waveforms: {},
   dropTargetTrackId: null,
   timelineDragPreview: null,
+  groupDragDeltaUs: null,
    snapEnabled: true,
    activeSnapUs: null,
    clipboard: null,
@@ -872,6 +882,31 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     );
   },
 
+  moveClips(clipIds, deltaUs) {
+    const { project } = get();
+    // Locked lanes are read-only on every path (INV-STORE-002). A selection
+    // that spans one moves the rest rather than refusing outright.
+    const movable = clipIds.filter((id) => !trackOfClip(project, id)?.locked);
+    if (movable.length === 0) return;
+    // Validate BEFORE executing — execute() clears the redo stack, so a move
+    // that resolves to nothing must never reach it. → INV-HIST-002
+    const delta = resolveGroupMoveUs(project, movable, deltaUs);
+    if (delta === 0) return;
+    const ids = new Set(movable);
+    get().execute({
+      label: movable.length > 1 ? `Move ${movable.length} clips` : "Move clip",
+      apply(draft) {
+        for (const track of draft.tracks) {
+          for (const clip of track.clips) {
+            // Caption words are clip-relative, so they ride along untouched.
+            // → INV-CAPTION-001
+            if (ids.has(clip.id)) clip.startUs += delta;
+          }
+        }
+      },
+    });
+  },
+
   moveClip(clipId, newStartUs) {
     if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
@@ -1183,6 +1218,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setDropTargetTrack(trackId) {
     if (get().dropTargetTrackId !== trackId) set({ dropTargetTrackId: trackId });
+  },
+
+  setGroupDragDelta(deltaUs) {
+    set({ groupDragDeltaUs: deltaUs });
   },
 
   setTimelineDragPreview(preview) {
