@@ -12,8 +12,6 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
-  // Dev mirror of the production /ingest reverse proxy (see vercel.json):
-  // PostHog traffic rides the app's own origin, which bypasses ad blockers.
   server: {
     // The single definition of the dev port. README, .claude/launch.json and
     // the e2e harness previously named three different ports (5173 / 3000 /
@@ -21,13 +19,6 @@ export default defineConfig({
     // concluded the app was broken. → PLAN-P0-1
     port: 5173,
     strictPort: true,
-    proxy: {
-      "/ingest": {
-        target: "https://us.i.posthog.com",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ingest/, ""),
-      },
-    },
   },
   resolve: {
     alias: {
@@ -41,4 +32,3 @@ export default defineConfig({
     target: "es2020",
   },
 });
-

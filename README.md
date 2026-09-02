@@ -160,28 +160,18 @@ be joined with the PostHog session and its replay.
 ```bash
 # .env.local
 VITE_POSTHOG_KEY=phc_...            # absent → PostHog is a full no-op
-VITE_POSTHOG_HOST=/ingest           # reverse-proxy path (see below)
+VITE_POSTHOG_HOST=https://us.i.posthog.com
 VITE_POSTHOG_REPLAY=true            # opt-in session replay
 VITE_SENTRY_DSN=https://...ingest.us.sentry.io/...   # absent → Sentry no-op
 VITE_SENTRY_TRACES_SAMPLE_RATE=1.0  # Sentry transaction sample rate
 ```
 
-### Ad-blocker survival (the `/ingest` reverse proxy)
-
-Analytics domains are on every ad blocker's filter list, and `net::
-ERR_BLOCKED_BY_CLIENT` means the browser itself dropped a PostHog request.
-Bypass it by routing PostHog through the app's own origin:
-
-- **Production** — `vercel.json` rewrites `/ingest/*` → `https://us.i.posthog.com/*`
-- **Dev** — `vite.config.ts` `server.proxy` mirrors the same rewrite
-
-With `VITE_POSTHOG_HOST=/ingest`, posthog-js talks to same-origin `/ingest/…`
-URLs, which blockers don't touch. Sentry is left direct — it's not on
-blocklists. (PostHog itself recommends this setup for Vercel.)
+PostHog and Sentry use their hosted endpoints directly. If a browser reports
+`ERR_BLOCKED_BY_CLIENT` for either service, an extension, privacy shield, or
+DNS filter is blocking telemetry; the editor itself is unaffected.
 
 With no keys, posthog-js and @sentry/react are dead-code-eliminated from the
 build (zero bundle cost); with keys they load as lazy chunks after first
 paint. Autocapture is disabled by design — the editor uses a purpose-built
 event model. In dev, `reelcutTelemetry.recent()` inspects the last 50
 captured events; unit tests exercise the module in its no-op mode.
-

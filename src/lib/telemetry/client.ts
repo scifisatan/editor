@@ -26,7 +26,12 @@ export interface TelemetryEventRecord {
 }
 
 const POSTHOG_KEY = import.meta.env.VITE_POSTHOG_KEY;
-const POSTHOG_HOST = import.meta.env.VITE_POSTHOG_HOST ?? "https://us.i.posthog.com";
+const configuredPostHogHost = import.meta.env.VITE_POSTHOG_HOST;
+// Keep old Vercel environment values from sending traffic to the removed proxy.
+const POSTHOG_HOST =
+  configuredPostHogHost === "/ingest"
+    ? "https://us.i.posthog.com"
+    : (configuredPostHogHost ?? "https://us.i.posthog.com");
 /** Session replay is opt-in via env — it is powerful but not free. */
 const REPLAY_ENABLED = import.meta.env.VITE_POSTHOG_REPLAY === "true";
 
