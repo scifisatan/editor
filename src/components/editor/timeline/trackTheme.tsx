@@ -25,6 +25,15 @@ export interface TrackTheme {
   icon: React.ReactNode;
 }
 
+/**
+ * Height of a collapsed lane: enough for a compressed waveform or filmstrip to
+ * still read as "this lane is occupied, here is roughly where", but a fraction
+ * of the vertical budget. Once a music bed is placed it is reference material,
+ * not a work surface, yet it was costing 32px of a screen that only has room
+ * for about three lanes at the minimum split.
+ */
+export const COLLAPSED_TRACK_HEIGHT = 14;
+
 export const TRACK_THEME: Record<TrackType, TrackTheme> = {
   video: {
     label: "Video",

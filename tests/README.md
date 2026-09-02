@@ -1,147 +1,120 @@
-# Critical Areas & Test Suite
+# Test suite guide
 
-Run with `npm test` (watch: `npm run test:watch`). **All tests must pass
-before any refactor of the media/render/timeline layers.**
+**233 tests · 20 files · ~0.9 seconds.** `npm test` (watch: `npm run test:watch`).
 
-These tests exist because three shipped bugs were caught only by manual
-testing. Each suite below encodes an invariant with a comment explaining the
-user-visible symptom it prevents.
+This file explains **how the suite works and how to write a test in it.**
+It deliberately does **not** state the rules being tested — those live once, in
+[`../docs/invariants.md`](../docs/invariants.md), with their failure symptoms.
 
----
-
-## The critical areas, ranked by blast radius
-
-### 1. `SequentialFrameReader` (`src/lib/media/SequentialFrameReader.ts`)
-Serves decoded video frames to **both** the preview and the export worker.
-This module caused two shipped bugs:
-
-- **Runaway decoder ("DJ scratch" bounce):** the decoder must never race
-  ahead of the playhead. The old code pulled ≥1 frame per request before
-  checking the lookahead bound, so (decoding being ~50× faster than real
-  time) served frames drifted up to 440ms into the future, then snapped back
-  on restart. → `sequentialFrameReader.test.ts` test **A**.
-- **Pause instability:** repeated requests for the same timestamp must serve
-  the *same* frame, or paused previews crawl forward. → test **C**.
-- **Backward seeks must restart via keyframe seek** — encoded frames can't be
-  decoded independently. → test **D**.
-
-Ownership contract: frames evicted from the buffer are handed to `onFrame`
-(callee owns them); the returned bitmap is a fresh clone (caller closes).
-
-### 2. `Compositor.renderProject` (`src/lib/render/Compositor.ts`)
-The **single render path** for preview and export — never fork it.
-
-- **Atomicity:** all video frames must be resolved *before* any paint.
-  Painting the background before awaiting the decode caused black/white
-  flicker during playback. → `compositor.test.ts` "resolves all video frames
-  BEFORE painting".
-- **Cover-fit centering:** video must be centered on the canvas
-  (`translate(w/2, h/2)` then `drawImage(-w/2, -h/2)`), never origin-anchored.
-- **Layer order:** background → video → captions → hooks → CTAs.
-
-### 3. Timeline operations (`src/lib/editor/timeline/TimelineOperations.ts`)
-Every editing gesture (drag, trim, split, merge) funnels through here.
-- Splitting a **video** clip must preserve total source coverage
-  (`sourceStartUs + sourceDurationUs` continuous across halves).
-- Splitting a **caption** clip must partition words by spoken midpoint and
-  keep word timings **absolute** (the compositor highlights against
-  absolute `timeUs`; re-timing words relative to the new clip breaks
-  highlighting). This partition logic had a duplication bug caught by tests.
-- Trims must clamp to source duration and `MIN_CLIP_DURATION_US`.
-
-### 4. µs timing model (`src/lib/editor/model/`)
-Integer microseconds are the authoritative unit everywhere. `secondsToUs`
-must round (not floor/float). If floats leak into the timeline, trim/split
-positions and the export frame scheduler become nondeterministic.
-
-### 5. Export codec strategy (`src/lib/media/export/codecStrategy.ts`)
-Strict fallback order: MP4/H.264+AAC → WebM/VP9+Opus → WebM/VP8+Opus.
-Never return a config the browser can't encode; never drop audio just to
-keep MP4.
-
-### 6. Editor store history (`src/lib/stores/editorStore.ts`)
-Every mutation goes through `execute()` (clone → apply → push history).
-`renameProject` deliberately bypasses history (UI-only). Failed operations
-(e.g. split with no selection) must not corrupt the history stacks.
-
-### 7. Caption text rendering (`src/lib/render/TextRenderer.ts`)
-Word wrapping (10px/char in tests), uppercase transform, and word-level
-highlighting (highlight/karaoke/pop) are the core caption feature. Word
-positioning uses `ctx.translate` — assert on translate coordinates, not
-fillText args (which are always `(text, 0, 0)`).
-
-### 8. Audio mixing (`src/lib/media/audioMix.ts`)
-Audio is a **first-class timeline concern**:
-- `collectAudioEvents` must gather clips from BOTH video tracks (embedded
-  audio) and audio tracks, in chronological order, honoring the `hasAudio`
-  predicate (video assets may be silent).
-- `renderTimelineAudio` schedules one source node per clip via
-  OfflineAudioContext — overlaps mix additively, per-clip `gain` applies.
-- The store routes imported audio assets to the **audio track**, never the
-  video track (`editorStore.test.ts` "audio asset routing").
-- Preview audio (`services/previewAudio.ts`) reschedules on play and on
-  seek-while-playing; export renders the full timeline mix and feeds it to
-  the encoder in chunks. If either path changes, test both.
+> An earlier revision of this file restated the invariants inline, and drifted:
+> it asserted caption word timings must be *absolute* in one section and
+> *clip-relative* in another. The code says clip-relative (`INV-CAPTION-001`).
+> That contradiction is why rules now live in exactly one place. See
+> `../docs/decisions.md#s-001`.
 
 ---
 
-## Service architecture (store is a thin façade)
+## Why the suite is this fast
 
-```
-editorStore.ts (Zustand, UI state + delegation only)
-├── services/commandHistory.ts   — project + undo/redo (CommandHistory class)
-├── services/mediaLibrary.ts     — file registry, import, enrichment,
-│                                  WAV extraction, restore-from-IndexedDB
-└── services/previewAudio.ts     — AudioContext playback synced to playhead
-```
+`src/lib/editor/**` and `src/lib/render/**` are pure and DOM-free
+(`INV-LAYER-001`), so everything runs in Node with `environment: "node"` — no
+jsdom, no browser, no fixture files. That 0.9-second number is a property to
+protect, not an accident: every React or DOM import that reaches the domain
+layer costs it.
 
-**Invariant:** the store state and the `CommandHistory` singleton must never
-desync — always mutate the project through `execute()` / `replaceProject()` /
-`resetToNewProject()`, never via `setState({ project })`. The store tests
-enforce this (`beforeEach` uses `replaceProject`).
-
-### 9. Playback clock & history predicates (C2/H3)
-
-- **AudioContext is the playback clock.** `PlaybackController.play()` anchors
-  the playhead to `getAudioClockUs()` (the AudioContext hardware clock) and
-  derives every subsequent frame position from it. rAF deltas are only the
-  fallback when no audio clock exists. Never reintroduce pure rAF-delta
-  accumulation — it drifts under load and desyncs preview from audio/export.
-- **Validate commands before executing.** `canSplitAt` / `canMergeCaptions`
-  must gate `splitSelectedAtPlayhead` / `mergeSelectedCaptions`. NEVER use the
-  execute-then-undo rollback pattern: `execute()` clears the redo stack
-  unconditionally, so a failed command destroyed undo history (shipped bug).
-
-### 10. Resource ownership (C1/C3)
-
-- **Media blobs persist at import/removal ONLY** (`mediaLibrary.persist`).
-  Never persist media from `execute()` — the caption inspector fires it per
-  keystroke, which used to rewrite every source video into IndexedDB on each
-  character typed.
-- **Bitmap ownership at the render boundary:** `renderProject` hands each
-  resolved bitmap to `options.releaseFrame` after painting. Preview omits it
-  (its LRU cache owns bitmaps); the export worker closes them (it has no
-  cache — omitting this leaked one full-resolution bitmap per frame).
-- **Caption word timings are CLIP-RELATIVE** to `clip.startUs`. The renderer
-  highlights against the clip's local time. `trimClip` shifts/clips words;
-  `splitClipAt` re-times the right half; `updateCaptionText` reconciles words
-  against re-tokenized text (`reconcileCaptionWords`); `hydrateFromSaved`
-  migrates legacy absolute-timing projects. Do not revert to absolute times.
+**Consequence:** there is never a good reason to guess at domain behaviour.
+Write the test; it is cheaper than reasoning about it.
 
 ---
 
-## Notes for AI agents / new contributors
+## What each file protects
 
-- **Do not** add a second render implementation for export — extend
-  `renderProject` instead. `compositor.test.ts` will not catch a fork; the
-  manual smoke test (import → play → export → compare) will.
-- **Do not** convert timeline times to seconds inside domain/store/UI code.
-  Convert only at the mediabunny boundary (`secondsToUs` / `usToSeconds`).
-- **Do not** close bitmaps you don't own: reader-returned bitmaps are
-  caller-owned clones; `onFrame` bitmaps are callee-owned.
-- The frame-reader tests use a fake sink yielding frames at exact 33,333µs
-  intervals and a `createImageBitmap` mock that carries a `tsUs` marker —
-  that marker is how tests verify *which* frame was served. Keep it.
-- `npm run build` must also pass; the export worker is bundled via
-  `new Worker(new URL(...))` and webpack will fail on worker-unsafe imports
-  (e.g. `document` usage in shared modules).
+| File | Invariants | Tests |
+|---|---|---|
+| `timing.test.ts` | `INV-TIME-001` | 9 |
+| `timelineOperations.test.ts` | `INV-TIME-002/003`, `INV-CAPTION-001/002/003` | 26 |
+| `timelineQueries.test.ts`, `findFreeStartUs.test.ts` | timeline query correctness | 16 |
+| `timelineSnapping.test.ts`, `timelineClipboard.test.ts` | snapping, copy/paste semantics | 26 |
+| `compositor.test.ts` | `INV-RENDER-002/003/004`, `INV-RES-002` | 8 |
+| `textRenderer.test.ts` | `INV-CAPTION-001` (rendering side) | 9 |
+| `filters.test.ts`, `filterPresets.test.ts` | filter-string building + preset registry — **not** `INV-RENDER-005`, which nothing defends | 14 |
+| `previewGeometry.test.ts` | preview↔canvas mapping and hit-testing (supports `INV-RENDER-004`) | 7 |
+| `sequentialFrameReader.test.ts` | `INV-DECODE-001/002/003` | 7 |
+| `audioMix.test.ts` | `INV-AUDIO-002/003` | 14 |
+| `playbackController.test.ts` | `INV-AUDIO-001` | 6 |
+| `codecStrategy.test.ts` | `INV-EXPORT-001/002` | 6 |
+| `commandHistory.test.ts` | `INV-HIST-001/003/004` | 7 |
+| `editorStore.test.ts` | `INV-STORE-001/003`, `INV-HIST-002` | 36 |
+| `multiTrack.test.ts` | `INV-STORE-002`, track semantics | 18 |
+| `telemetry.test.ts` | `INV-TELEM-001/002/003` | 13 |
+| `toolbarConfig.test.ts` | contextual-action correctness | 11 |
+
+Not every invariant has a test. The ⚠️-marked rows in `docs/invariants.md` are
+the ones nothing defends — `PLAN-P1-3`, `P1-4` and `P1-6` are the proposals to
+close the most costly of those gaps, plus `PLAN-P1-7` for the filter-reset.
+
+---
+
+## Mechanics you must know before writing a test here
+
+### The frame-reader fake sink
+`sequentialFrameReader.test.ts` uses a fake sink yielding frames at exact
+33,333 µs intervals, and a `createImageBitmap` mock that stamps each bitmap
+with a `tsUs` marker. **That marker is the entire assertion mechanism** — it is
+how a test proves *which* frame was served, not merely that some frame was.
+Keep it if you touch these tests.
+
+### Assert on `translate`, not `fillText`
+`TextRenderer` positions words with `ctx.translate` and then draws at the
+origin, so `fillText` is always called with `(text, 0, 0)`. Asserting on
+`fillText` arguments proves nothing. Assert on the translate coordinates.
+
+### Word wrapping uses 10px/char in tests
+The text metrics mock returns a width of 10 per character. Layout expectations
+are written against that, not against real font metrics.
+
+### `beforeEach` uses `replaceProject`, deliberately
+The store tests reset via `replaceProject` rather than `setState` because
+`setState({ project })` is exactly the desync `INV-STORE-001` forbids. The test
+setup is itself a demonstration of the rule — do not "simplify" it.
+
+### MediaEngine and IndexedDB are mocked
+`editorStore.test.ts` mocks `services/mediaLibrary` wholesale. These are tests
+of store logic, not of media I/O. Real decode behaviour is unverified at this
+tier — see the browser tier in `../docs/agent-interface.md`.
+
+---
+
+## Writing a new test
+
+1. **Name it after the user-visible symptom**, not the function. "paused
+   preview does not creep forward" beats "serveFrame returns cached frame".
+   The name is what a future agent reads when the test goes red.
+2. **Reference the invariant ID** in a comment when one applies. If the
+   behaviour is worth protecting and has no ID yet, add a row to
+   `docs/invariants.md` in the same commit.
+3. Put it in the file that already owns that area (table above). New files are
+   for genuinely new areas.
+4. Keep it pure. If a test needs a DOM, the thing it tests probably belongs in
+   a different layer.
+
+---
+
+## What this suite cannot tell you
+
+Rung 1 is fast because it is narrow. It does **not** cover:
+
+- whether a **second renderer** was introduced (`INV-RENDER-001` — a fork
+  type-checks and passes everything here)
+- real decoding, encoding, or muxing — the frame reader's sink is a fake
+- worker-safety — that surfaces only at `npm run build` (`INV-LAYER-002`)
+- anything about pixels actually reaching a canvas
+
+After changing render, media, playback or export code, the honest report is
+"invariant tests and build pass; runtime behaviour unverified." See
+[`../docs/agent-interface.md`](../docs/agent-interface.md) for the ladder and
+for the browser tier that is specified but not yet built.
+
+**And: `npm run test:e2e` is not evidence.** It has no assertions, so it exits
+0 whatever the app did — only a crashing harness fails it.
+See `S-003` (corrected by `S-009`) in `../docs/decisions.md`.

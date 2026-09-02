@@ -97,6 +97,62 @@ export function findClosestFreeStartUs(
   });
 }
 
+/**
+ * The offset a whole selection can actually take, given the one it was asked
+ * for.
+ *
+ * A multi-clip drag is a RIGID translation: every selected clip moves by the
+ * same amount or none of them do. Moving them one at a time through
+ * `findClosestFreeStartUs` would let some land and others get corrected
+ * elsewhere, silently changing the spacing the selection was made to preserve
+ * — which is worse than refusing the move.
+ *
+ * So the result is the desired delta clamped to the least room any member has
+ * in that direction: the gap to its nearest UNSELECTED neighbour on its own
+ * lane, or the origin when moving left. Selected clips are not obstacles to
+ * each other — they are not moving relative to one another.
+ */
+export function resolveGroupMoveUs(
+  project: EditorProject,
+  clipIds: Iterable<string>,
+  desiredDeltaUs: number,
+): number {
+  const moving = new Set(clipIds);
+  if (moving.size === 0 || desiredDeltaUs === 0) return 0;
+  const forward = desiredDeltaUs > 0;
+
+  let room = Infinity; // magnitude, not signed
+  for (const track of project.tracks) {
+    const selected = track.clips.filter((c) => moving.has(c.id));
+    if (selected.length === 0) continue;
+    const others = track.clips.filter((c) => !moving.has(c.id));
+
+    for (const clip of selected) {
+      const startUs = clip.startUs;
+      const endUs = clip.startUs + clip.durationUs;
+      if (forward) {
+        for (const other of others) {
+          if (other.startUs >= endUs) {
+            room = Math.min(room, other.startUs - endUs);
+          }
+        }
+      } else {
+        // The timeline origin is always the last obstacle to the left.
+        room = Math.min(room, startUs);
+        for (const other of others) {
+          const otherEndUs = other.startUs + other.durationUs;
+          if (otherEndUs <= startUs) {
+            room = Math.min(room, startUs - otherEndUs);
+          }
+        }
+      }
+    }
+  }
+
+  const magnitude = Math.min(Math.abs(desiredDeltaUs), room);
+  return forward ? magnitude : -magnitude;
+}
+
 // ---------------------------------------------------------------------------
 // Predicates (H3): validate BEFORE executing so failed operations never
 // reach execute() — the old execute-then-undo rollback destroyed the redo
@@ -336,25 +392,64 @@ export function addClipToTrackById(
 // ---------------------------------------------------------------------------
 
 const TRACK_LABELS: Record<EditorProject["tracks"][number]["type"], string> = {
-  video: "Video",
-  audio: "Audio",
+  video: "Main",
+  audio: "Music",
   caption: "Captions",
   text: "Text",
   hook: "Hook",
   cta: "CTA",
 };
 
-/** Creates a track of `type`, named with the next free ordinal
- *  ("Video", "Video 2", …). Returns the new track. */
+/**
+ * Content-based lane naming (Phase 0.3): the base video lane is "Main", a
+ * second video lane is "B-roll", further lanes are "Overlay" — audio lanes
+ * are "Music"/"SFX". No lane is ever labeled "Video N"; users can still
+ * rename any lane afterwards (see `renameTrack`).
+ */
+export function semanticTrackName(
+  type: EditorProject["tracks"][number]["type"],
+  ordinal: number,
+): string {
+  if (type === "video") {
+    if (ordinal === 0) return "Main";
+    if (ordinal === 1) return "B-roll";
+    return ordinal === 2 ? "Overlay" : `Overlay ${ordinal - 1}`;
+  }
+  if (type === "audio") {
+    if (ordinal === 0) return "Music";
+    if (ordinal === 1) return "SFX";
+    return `Audio ${ordinal + 1}`;
+  }
+  const base = TRACK_LABELS[type];
+  return ordinal === 0 ? base : `${base} ${ordinal + 1}`;
+}
+
+/** Creates a track of `type`, named after its content role ("Main",
+ *  "B-roll", "Overlay"…). Returns the new track. */
 export function addTrack(
   project: EditorProject,
   type: EditorProject["tracks"][number]["type"],
 ): TimelineTrack {
-  const sameType = project.tracks.filter((t) => t.type === type);
-  const name = sameType.length === 0 ? TRACK_LABELS[type] : `${TRACK_LABELS[type]} ${sameType.length + 1}`;
-  const track: TimelineTrack = { id: uid("trk-"), type, name, clips: [] };
+  const ordinal = project.tracks.filter((t) => t.type === type).length;
+  const track: TimelineTrack = {
+    id: uid("trk-"),
+    type,
+    name: semanticTrackName(type, ordinal),
+    clips: [],
+  };
   project.tracks.push(track);
   return track;
+}
+
+/** Renames a track (user edit, Phase 0.3). Whitespace-only names are ignored;
+ *  renaming to the same name is a no-op. Returns true when the name changed. */
+export function renameTrack(project: EditorProject, trackId: string, name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  const track = project.tracks.find((t) => t.id === trackId);
+  if (!track || track.name === trimmed) return false;
+  track.name = trimmed;
+  return true;
 }
 
 /** Removes a track and all its clips. Refuses to remove the last remaining

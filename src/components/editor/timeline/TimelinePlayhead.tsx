@@ -1,7 +1,11 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
+import {
+  beginPerformanceInteraction,
+  finishPerformanceInteraction,
+} from "@/lib/performance/devTrace";
 import { RULER_HEIGHT } from "./trackTheme";
 
 /**
@@ -20,6 +24,10 @@ export default function TimelinePlayhead({
 }) {
   const playheadUs = useEditorStore((s) => s.playheadUs);
   const lineRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    finishPerformanceInteraction("scrub-visual");
+  }, [playheadUs]);
 
   useEffect(() => {
     const update = () => {
@@ -61,6 +69,7 @@ export default function TimelinePlayhead({
           const startX = e.clientX;
           const lastUs = useEditorStore.getState().playheadUs;
           const onMove = (ev: PointerEvent) => {
+            beginPerformanceInteraction("scrub-visual");
             const deltaUs = (ev.clientX - startX) / pxPerUs;
             playbackController.seekTo(Math.max(0, lastUs + deltaUs));
           };

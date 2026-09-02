@@ -9,6 +9,14 @@ import {
 import type { ExportProgress } from "@/lib/media/export/ExportService";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { CANVAS_PRESETS } from "@/lib/editor/model/defaults";
+import {
+  exportCancelled,
+  exportCompleted,
+  exportFailed,
+  exportStarted,
+  getProjectComplexity,
+  type ExportStage,
+} from "@/lib/telemetry";
 import { Button, ChoiceCard, Notice, SectionLabel, cx } from "@/components/ui";
 import {
   Dialog,
@@ -91,6 +99,14 @@ export default function ExportDialog({ open, onOpenChange }: Props) {
   // Cancel on unmount.
   useEffect(() => () => exportServiceInstance.terminate(), []);
 
+  // Mirror the run into the store so the tab's beforeunload guard can see it.
+  // The dialog already refuses every dismissal route mid-render; closing the
+  // whole tab was the one route it could not reach.
+  useEffect(() => {
+    useEditorStore.setState({ isExporting: phase === "running" });
+    return () => useEditorStore.setState({ isExporting: false });
+  }, [phase]);
+
   const durationUs = projectDurationUs(project);
   const durationSec = durationUs / 1e6;
   const totalFrames =
@@ -110,6 +126,16 @@ export default function ExportDialog({ open, onOpenChange }: Props) {
     }
     setPhase("running");
     setProgress(null);
+    const startedAtMs = performance.now();
+    let stage: ExportStage = "preparing";
+    exportStarted({
+      ...getProjectComplexity(project),
+      width: dims.width,
+      height: dims.height,
+      fps,
+      quality,
+      timeline_duration_ms: Math.round(durationUs / 1000),
+    });
     try {
       const files: Record<string, File> = {};
       for (const asset of project.mediaAssets) {
@@ -120,18 +146,34 @@ export default function ExportDialog({ open, onOpenChange }: Props) {
         project,
         files,
         { width: dims.width, height: dims.height, fps, quality },
-        (p) => setProgress(p),
+        (p) => {
+          stage = p.phase;
+          setProgress(p);
+        },
         (label) => setFormatLabel(label),
       );
+      exportCompleted({
+        duration_ms: Math.round(performance.now() - startedAtMs),
+        output_size_bytes: result.blob.size,
+        format: result.mimeType,
+        extension: result.extension,
+      });
       const url = URL.createObjectURL(result.blob);
       setResultUrl(url);
       setResultExt(result.extension);
       setPhase("done");
     } catch (err) {
       if ((err as Error).name === "ExportCancelledError") {
+        exportCancelled(performance.now() - startedAtMs);
         setPhase("settings");
         return;
       }
+      exportFailed({
+        stage,
+        error_name: err instanceof Error ? err.name : undefined,
+        error_message: err instanceof Error ? err.message : String(err),
+        duration_ms: Math.round(performance.now() - startedAtMs),
+      });
       setError(err instanceof Error ? err.message : "Export failed");
       setPhase("error");
     }

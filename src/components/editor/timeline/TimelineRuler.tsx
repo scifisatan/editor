@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { playbackController } from "@/lib/stores/editorStore";
+import { beginPerformanceInteraction } from "@/lib/performance/devTrace";
 import { RULER_HEIGHT } from "./trackTheme";
 
 /**
@@ -16,8 +17,7 @@ import { RULER_HEIGHT } from "./trackTheme";
    the whole assignment is rejected and the context silently keeps whatever it
    had — the default `10px sans-serif`. Literal families are the only ones that
    survive, so the stack is spelled out. */
-const LABEL_FONT =
-  '500 10px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
+const LABEL_FONT = '500 10px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
 
 const COLOR = {
   bg: "#0e1014",
@@ -133,8 +133,12 @@ export default function TimelineRuler({
         // Scrub semantics: pause an ongoing playback for the gesture and
         // resume on release, so the drag never fights the rAF loop.
         playbackController.beginScrub();
+        beginPerformanceInteraction("scrub-visual");
         seekFromPointer(e.clientX);
-        const onMove = (ev: PointerEvent) => seekFromPointer(ev.clientX);
+        const onMove = (ev: PointerEvent) => {
+          beginPerformanceInteraction("scrub-visual");
+          seekFromPointer(ev.clientX);
+        };
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
@@ -149,8 +153,8 @@ export default function TimelineRuler({
 
 function niceInterval(rawUs: number): number {
   const steps = [
-    100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000,
-    15_000_000, 30_000_000, 60_000_000,
+    100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 15_000_000, 30_000_000,
+    60_000_000,
   ];
   for (const s of steps) {
     if (rawUs <= s) return s;

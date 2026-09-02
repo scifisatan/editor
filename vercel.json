@@ -1,4 +1,16 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs"
+  "framework": "vite",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/ingest/static/",
+      "destination": "https://us.i.posthog.com/static/"
+    },
+    {
+      "source": "/ingest/",
+      "destination": "https://us.i.posthog.com/"
+    }
+  ]
 }
+

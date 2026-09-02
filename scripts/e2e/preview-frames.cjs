@@ -10,7 +10,7 @@ async function main() {
   const logs = [];
   page.on("console", (m) => logs.push(`[${m.type()}] ${m.text()}`));
   await page.setViewport({ width: 1600, height: 1000 });
-  await page.goto("http://localhost:3001/editor", { waitUntil: "networkidle2", timeout: 60000 });
+  await page.goto(`${process.env.REELCUT_BASE_URL || "http://localhost:5173"}/editor`, { waitUntil: "networkidle2", timeout: 60000 });
   await sleep(1500);
   const fileInput = await page.$('input[type="file"]');
   await fileInput.uploadFile("/tmp/test-video.mp4");

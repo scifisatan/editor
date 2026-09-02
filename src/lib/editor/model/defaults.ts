@@ -161,8 +161,8 @@ export function defaultTracks(): TimelineTrack[] {
     { id: uid("trk-"), type: "hook", name: "Hook", clips: [] },
     { id: uid("trk-"), type: "cta", name: "CTA", clips: [] },
     { id: uid("trk-"), type: "caption", name: "Captions", clips: [] },
-    { id: uid("trk-"), type: "video", name: "Video", clips: [] },
-    { id: uid("trk-"), type: "audio", name: "Audio", clips: [] },
+    { id: uid("trk-"), type: "video", name: "Main", clips: [] },
+    { id: uid("trk-"), type: "audio", name: "Music", clips: [] },
   ];
 }
 

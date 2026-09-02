@@ -7,7 +7,8 @@ import { MediaEngine } from "@/lib/media/MediaEngine";
 import { renderProject } from "@/lib/render/Compositor";
 import { hitTestMediaClipAtPoint } from "@/lib/render/previewGeometry";
 import TransformGizmo from "./TransformGizmo";
-import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { getActiveClips, projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { recordPerformance } from "@/lib/performance/devTrace";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
   IconFilm,
@@ -36,6 +37,8 @@ export default function VideoPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
+  /** True while the frame on screen is stale because nothing could decode. */
+  const [awaitingMedia, setAwaitingMedia] = useState(false);
   const project = useEditorStore((s) => s.project);
   const playhead = useEditorStore((s) => s.playheadUs);
   const isPlaying = useEditorStore((s) => s.isPlaying);
@@ -89,8 +92,35 @@ export default function VideoPreview() {
     const drawFrame = async (project: EditorProject, timeUs: number) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
+      const startedAt = performance.now();
       const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) return;
+
+      /**
+       * Hold the last good frame rather than painting black.
+       *
+       * The compositor's two-phase render is atomic, so it never shows a
+       * HALF-composed frame — but it cannot prevent an entirely empty one.
+       * When every visible media clip resolves null (a fast scrub across
+       * freshly imported footage, or the moments after a reload before
+       * sessions open) it painted background only, and black reads as a
+       * broken decode rather than as waiting.
+       *
+       * Skipping the paint keeps the previous frame on screen, which is what
+       * makes a late update read as smooth. Perceived latency is governed by
+       * what you show while waiting, not by the length of the wait.
+       */
+      const mediaClips = getActiveClips(project, timeUs).filter(
+        (a) => a.track.type === "video" && a.clip.assetId,
+      );
+      const ready = mediaClips.filter((a) =>
+        MediaEngine.hasSession(a.clip.assetId!),
+      ).length;
+      if (mediaClips.length > 0 && ready === 0) {
+        setAwaitingMedia(true);
+        return;
+      }
+      setAwaitingMedia(false);
 
       await renderProject(ctx, project, timeUs, {
         resolveFrame: (assetId, sourceTimeUs) => {
@@ -98,6 +128,7 @@ export default function VideoPreview() {
           return MediaEngine.requestFrame(assetId, sourceTimeUs);
         },
       });
+      recordPerformance("preview-render", performance.now() - startedAt);
     };
 
     const pump = async () => {
@@ -107,7 +138,9 @@ export default function VideoPreview() {
         while (queuedUs !== null) {
           const timeUs = queuedUs;
           queuedUs = null;
+          const startedAt = performance.now();
           await drawFrame(useEditorStore.getState().project, timeUs);
+          recordPerformance("preview-latency", performance.now() - startedAt);
         }
       } catch (err) {
         console.warn("[preview] render error", err);
@@ -181,7 +214,17 @@ export default function VideoPreview() {
   );
 
   return (
-    <div className="stage-backdrop relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-5">
+    <div className="stage-backdrop relative flex min-h-0 flex-1 select-none flex-col items-center justify-center gap-2 sm:gap-4 p-2 sm:p-5">
+      {/* Held-frame hint. A hairline rather than a spinner over the picture:
+          the frame below is real, just one moment behind. */}
+      {awaitingMedia && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden"
+        >
+          <div className="h-full w-1/3 animate-[slide_1.1s_ease-in-out_infinite] bg-primary/70" />
+        </div>
+      )}
       {/* Stage */}
       <div
         ref={frameRef}
@@ -218,8 +261,7 @@ export default function VideoPreview() {
                 Nothing on the timeline yet
               </span>
               <span className="max-w-56 text-2xs leading-relaxed text-ink-faint">
-                Import a clip from the Media panel, then add it to the timeline
-                to see it here.
+                Import a clip from the Media panel, then add it to the timeline to see it here.
               </span>
             </div>
           )}
@@ -229,13 +271,29 @@ export default function VideoPreview() {
             {project.canvas.width}×{project.canvas.height}
           </span>
 
+          {/* Mobile floating timecode */}
+          {!isEmpty && (
+            <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-between sm:hidden">
+              <span className="rounded-md bg-black/70 px-2 py-0.5 font-mono text-[11px] tabular-nums text-white/90 shadow-sm backdrop-blur-xs">
+                <span className="font-semibold text-primary">{(playhead / 1e6).toFixed(2)}</span>
+                <span className="text-white/60"> / {(durationUs / 1e6).toFixed(2)}s</span>
+              </span>
+              {isPlaying && (
+                <span className="flex items-center gap-1.5 rounded-full bg-primary/90 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white shadow-sm">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                  Live
+                </span>
+              )}
+            </div>
+          )}
+
           {/* On-canvas transform handles for selected video/image overlays. */}
           <TransformGizmo stage={stage} />
         </div>
       </div>
 
-      {/* Transport */}
-      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface-1 p-1 shadow-e2 edge-light">
+      {/* Desktop transport — hidden on mobile where dock provides primary playback */}
+      <div className="hidden sm:flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface-1 p-1 shadow-e2 edge-light">
         <IconButton
           label="Restart"
           icon={<IconRestart size={15} />}

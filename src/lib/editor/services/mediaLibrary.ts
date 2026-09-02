@@ -27,6 +27,12 @@ export class MediaLibraryService {
     return this.files.has(assetId);
   }
 
+  /** Every asset id with a registered file. Used to sweep for media no
+   *  reachable history state references any more. → INV-RES-004 */
+  registeredAssetIds(): string[] {
+    return [...this.files.keys()];
+  }
+
   /** Probes + registers a file. Throws MediaError for unsupported input. */
   async importFile(file: File): Promise<MediaAsset> {
     const isVideo =

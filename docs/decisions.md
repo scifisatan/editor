@@ -1,0 +1,229 @@
+# Decisions & accretion log
+
+Two ledgers. Both are **append-only**; correct an entry by adding a new one
+that supersedes it, never by rewriting history.
+
+- **Decisions** — structural choices a future agent might otherwise undo.
+  Write one when you choose between real alternatives.
+- **Surprise ledger** — anything that cost you more than two tool calls to
+  figure out. Lower bar, higher frequency, and per token the most valuable
+  thing you can leave behind.
+
+---
+
+## Decisions
+
+### D-001 · Integer microseconds as the universal time unit
+**Status:** active · **Invariant:** `INV-TIME-001`
+
+Floats accumulate error across trim/split/scheduler arithmetic; the export
+frame scheduler then becomes nondeterministic and drifts from preview.
+Integers make timeline arithmetic exact and comparable.
+
+**Cost accepted:** a conversion boundary at every mediabunny call, and the
+constant discipline of not "just using seconds here".
+
+### D-002 · One renderer for preview and export
+**Status:** active · **Invariant:** `INV-RENDER-001`
+
+WYSIWYG is the product promise. Two implementations cannot stay identical, and
+divergence is discovered by the user after an encode they waited for.
+
+**Cost accepted:** `renderProject` must be worker-safe, which constrains every
+module it can reach (`INV-LAYER-002`) — no DOM, `OffscreenCanvas` only.
+**Weakness:** the rule is convention-enforced. See `PLAN-P1-4`.
+
+### D-003 · WebCodecs + mediabunny, no FFmpeg
+**Status:** active
+
+Keeps the render path native and the bundle small; no wasm blob, no server.
+FFmpeg may enter only as a documented fallback for source codecs WebCodecs
+cannot decode. Nothing currently depends on it.
+
+**Cost accepted:** browser support is the floor (Chrome/Edge 94+, Safari 16.4+),
+and codec availability is a *runtime* question — hence the probe-and-fall-back
+strategy in `INV-EXPORT-001`.
+
+### D-004 · Provider-shaped AI with deterministic local mocks
+**Status:** active
+
+`editor/ai/transcription.ts` and `content.ts` are interfaces satisfied by
+browser-local deterministic generators. This keeps captions and hooks testable,
+offline, and free, and lets a real provider swap in behind the same interface.
+
+**Consequence for agents:** AI features are fully exercisable in unit tests —
+there is no network to stub.
+
+### D-005 · Registries over conditionals
+**Status:** active
+
+`filterPresets`, `toolbarConfig`, `trackTheme`, and the caption-style list are
+data tables. Adding an entry lights it up across inspector, preview and export
+with no new branch. This is the codebase's deliberate accretion mechanism.
+
+**Corollary:** `toolbarConfig` returns only actions valid for the selection
+kind, so impossible combinations are *structurally absent* rather than
+disabled. Prefer that shape.
+
+### D-006 · The store is the only door
+**Status:** active · **Invariant:** `INV-LAYER-003`
+
+Components never import `commandHistory`, `mediaLibrary` or `previewAudio`
+directly. The façade is what keeps the domain refactorable and Node-testable.
+
+**Cost accepted:** `editorStore.ts` is large (see `PLAN-P2-1`). Accepted
+deliberately: one large navigable door beats several small undocumented ones.
+
+### D-007 · The invariant registry is the single source of truth
+**Status:** active · **Adopted:** this session
+
+Rules previously lived as prose in `README.md`, `tests/README.md`, and code
+comments. Three copies drift — and did (see S-001). `docs/invariants.md` now
+holds the statement; everything else cites the ID.
+
+**Obligation this creates:** changing behaviour means editing the registry row
+in the same commit as the code. A stale invariant manufactures bugs, because
+an agent will faithfully implement it.
+
+### D-008 · Agent affordances are dev-only and route through public actions
+**Status:** proposed · **Spec:** `docs/agent-interface.md` · **Plan:** `PLAN-P0-4`
+
+The control plane is gated on `import.meta.env.DEV` (zero production cost) and
+is a *transport over existing store actions*, never a second API. It must be
+structurally incapable of violating `INV-STORE-001`, because it has no other
+way to mutate the project.
+
+**Rejected alternative:** a test-only backdoor that writes project state
+directly. Faster to build, but it would let the harness reach states the real
+app cannot — so green tests would stop implying a working app.
+
+---
+
+## Surprise ledger
+
+Format: **S-nnn · what surprised you · what is actually true · where it is now
+written down.**
+
+### S-001 · `tests/README.md` stated the caption timing rule both ways
+Section 3 said caption word timings must be **absolute**; section 10 of the
+same file said they are **CLIP-RELATIVE**. The code is unambiguous —
+`model/types.ts` documents `CaptionWord` as clip-relative, `TextRenderer`
+compares against clip-local time, `trimClip` shifts words, `splitClipAt`
+re-times the right half.
+
+An agent that read section 3 first would have written a real bug with full
+confidence. **Truth: clip-relative.** Now `INV-CAPTION-001`, stated once.
+*This is the failure mode that motivated `D-007`.*
+
+### S-002 · Three ports, two of them dead
+`README.md` 5173 (correct) · `.claude/launch.json` 3000 · `scripts/e2e/*.cjs`
+3001. `npm run dev` is bare `vite` and `vite.config.ts` sets no `server.port`,
+so Vite's 5173 default is what actually serves. An agent using `preview_start`
+hits 3000 and finds nothing. → `PLAN-P0-1`.
+
+### S-003 · `npm run test:e2e` passes when the feature is absent
+Both scripts `console.log` their results and exit 0 regardless.
+`audio-timeline.cjs` prints `audioClipCount: -1` — meaning the audio lane was
+not found — and still succeeds. They also need `/tmp/test-audio.mp3` and
+`/tmp/test-video.mp4`, which are in no repo and no setup step, plus a hardcoded
+macOS Chrome path and a dev server nobody starts. → `PLAN-P0-2`.
+
+### S-004 · The `/editor` path is not a route
+The README's `http://localhost:5173/editor` works only because Vite's dev
+server falls back to `index.html` for unknown paths. `main.tsx` mounts
+`<Editor/>` at the root and there is no router. In production, `vercel.json`
+has no SPA rewrite, so `/editor` would not resolve the same way. → `PLAN-P0-1`.
+
+### S-005 · The DOM is barely addressable, and `data-slot` is a decoy
+> **Superseded in part by `S-008`** — the counts below are off; the argument
+> is not.
+
+`data-slot` appears at 155 sites and is tempting — it is a **styling** hook
+from the UI primitives and will move when the design does. The real, stable
+handles are few: `data-clip-id` (2 sites), `data-track-type` / `data-track-id`
+(1 each), one `data-testid`, and ~25 `aria-label`s. Prefer `aria-label`; never
+match on `textContent`, which the current e2e scripts do. → `docs/agent-interface.md`.
+
+### S-006 · `tests/README.md` said webpack; the build is Vite
+Left over from the pre-Vite Next.js era (see commit `5652eea`). The mechanism
+described is real and still matters — worker-unsafe imports fail at bundle time,
+not typecheck — but it is Vite's `new Worker(new URL(...))` that catches it.
+Now `INV-LAYER-002`.
+
+### S-007 · The inner loop is much faster than it looks
+233 tests in **0.9s**, typecheck in **1.2s**, lint in **0.4s**. Because L0/L1
+are pure and DOM-free, the whole suite runs in Node with no browser and no
+fixtures. Do not guess at anything these three rungs can answer — and treat
+that speed as a property to protect, not a coincidence. → `AGENTS.md#the-loop`.
+
+### S-008 · DOM handle counts: render sites, not grep hits (supersedes part of S-005)
+`S-005`'s argument holds — `data-slot` is a primitives styling hook and the
+real handles are few — but three of its counts are wrong, and re-counting
+naively makes things worse rather than better. `grep -c` conflates two
+different things: JSX attributes that
+**emit** an attribute, and selector strings that **read** it
+(`closest("[data-clip-id]")`). Only the first is a handle you can target.
+
+Counting emit sites only: `data-clip-id` 2, `data-track-type` 1,
+`data-track-id` 1, `data-gutter-track-id` 1 — `S-005` was right on these and a
+naive re-count "corrects" them to 5/1/2/1 and makes the doc worse. Genuinely
+undercounted: `data-testid` is **3**, not 1 (`transform-gizmo`,
+`clip-transition-control`, `new-lane-dropzone` — two usable handles were
+invisible), and `aria-label` is **48** occurrences, 42 on editor controls, not
+~25. `data-slot` is **183** occurrences across 28 files, **173 inside
+`src/components/ui`** — that concentration is better evidence for S-005's point
+than the bare total was.
+
+Corrected table with per-site line references now in
+`docs/agent-interface.md#the-dom-contract`, which also states the counting rule
+so the next agent does not re-inflate it.
+
+### S-009 · `test:e2e` is a false green, but not for the stated reason (corrects S-003)
+`S-003` and three other files said it "exits 0 unconditionally". It does not:
+`audio-timeline.cjs:56` and `preview-frames.cjs:51` both end with
+`main().catch(… process.exit(1))`, so a navigation timeout, a missing `/tmp`
+fixture or a bad Chrome path **does** fail loudly.
+
+The real defect is narrower and worse: the scripts contain **no assertions**,
+so they fail only when the harness itself throws, never on a wrong answer. The
+practical trap is the inverse inference — "it ran to completion, so the feature
+must work". It ran to completion because nothing was checked. Wording corrected
+in `AGENTS.md`, `docs/agent-interface.md`, `docs/plan.md`, `tests/README.md`.
+
+### S-011 · Rung 3 is ~1.3s, not the ~10s three docs claimed
+`AGENTS.md` and `docs/agent-interface.md` both priced `npm run build` at ~10s.
+Measured cold (`rm -rf dist node_modules/.vite`): **1.24s** total, of which
+`vite build` is **0.3s** — it is rolldown-backed, and `tsc --noEmit` is most of
+the remainder.
+
+This one mattered in the wrong direction. Rung 3 is the *only* thing that
+catches a `document` reference reaching the export worker (`INV-LAYER-002`),
+and the docs insist it is non-optional for render/media work — while quoting a
+number that made it look like the expensive rung worth skipping. Corrected in
+both ladders.
+
+### S-010 · The `react(purity)` lint warning was a false positive, and rung 2 was not silent
+`npm run lint` emitted one standing warning
+(`TimelineTrackRow.tsx`, `performance.now` "during render") while still exiting
+**0**. Two costs: a warning that is normal is indistinguishable from one you
+just caused, and the ladder in `AGENTS.md` presents rung 2 as pass/fail.
+
+The call is inside `beginDrag`, a pointerdown handler; oxlint's purity rule
+cannot tell that a function declared in the component body is only invoked from
+an event. Suppressed with a justified `oxlint-disable-next-line react/purity`.
+**The directive must be the single line immediately above the code** — putting
+the reason on continuation lines below it silently retargets the directive at
+the comment and the warning survives. Rung 2 is now silent; treat any lint
+output as yours.
+
+---
+
+## How to add to this file
+
+**Decision:** you chose between real alternatives and a future agent might
+reasonably choose differently. Record the alternative you rejected and why —
+that is the part that stops the decision being re-litigated.
+
+**Surprise:** the repo told you something false, or the truth took more than
+two tool calls to find. Record what is actually true and where it now lives.
+Do not record things a `grep` would have answered.

@@ -9,21 +9,33 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// The registry is modelled rather than stubbed: INV-RES-004 is a statement
+// about WHEN a file stops being registered, so a `remove: vi.fn()` that never
+// changes `registeredAssetIds` could not tell a deferred teardown from an
+// immediate one.
+const registeredFiles = new Set<string>();
+
 vi.mock("@/lib/editor/services/mediaLibrary", () => ({
   mediaLibrary: {
-    importFile: vi.fn(async (file: File) => ({
-      id: `asset-${file.name}`,
-      name: file.name,
-      type: file.type.startsWith("audio") ? "audio" : "video",
-      mimeType: file.type,
-      sizeBytes: 1,
-      metadata: { durationUs: 1e6, hasAudio: true },
-    })),
+    importFile: vi.fn(async (file: File) => {
+      registeredFiles.add(`asset-${file.name}`);
+      return {
+        id: `asset-${file.name}`,
+        name: file.name,
+        type: file.type.startsWith("audio") ? "audio" : "video",
+        mimeType: file.type,
+        sizeBytes: 1,
+        metadata: { durationUs: 1e6, hasAudio: true },
+      };
+    }),
     getFile: vi.fn(),
-    hasFile: vi.fn(() => false),
+    hasFile: vi.fn((id: string) => registeredFiles.has(id)),
+    registeredAssetIds: vi.fn(() => [...registeredFiles]),
     enrich: vi.fn(async () => ({ waveform: new Float32Array(8) })),
     decodeAudio: vi.fn(),
-    remove: vi.fn(),
+    remove: vi.fn((id: string) => {
+      registeredFiles.delete(id);
+    }),
     persist: vi.fn(async () => {}),
     restoreAssets: vi.fn(async () => ({ assets: [], filmstrips: {}, waveforms: {} })),
     extractWavBlob: vi.fn(async () => null),
@@ -56,8 +68,9 @@ vi.mock("@/lib/editor/persistence/ProjectRepository", () => ({
 }));
 
 import { useEditorStore } from "@/lib/stores/editorStore";
+import { mediaLibrary } from "@/lib/editor/services/mediaLibrary";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
-import type { ClipTransform } from "@/lib/editor/model/types";
+import type { ClipTransform, MediaAsset } from "@/lib/editor/model/types";
 import { DEFAULT_TRANSFORM } from "@/lib/editor/model/types";
 
 function currentProject() {
@@ -142,6 +155,429 @@ describe("undo/redo history", () => {
     useEditorStore.getState().renameProject("My film");
     expect(currentProject().name).toBe("My film");
     expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+});
+
+describe("import reports progress", () => {
+  const file = (name: string, size = 10, type = "video/mp4") =>
+    new File([new Uint8Array(size)], name, { type });
+
+  it("announces the queue before the first decode and clears it after", async () => {
+    const seen: Array<{ total: number; done: number } | null> = [];
+    const unsub = useEditorStore.subscribe((s, p) => {
+      if (s.importQueue !== p.importQueue) {
+        seen.push(s.importQueue ? { total: s.importQueue.total, done: s.importQueue.done } : null);
+      }
+    });
+
+    await useEditorStore.getState().importFiles([file("a.mp4"), file("b.mp4")]);
+    unsub();
+
+    expect(seen[0]).toEqual({ total: 2, done: 0 });
+    expect(seen.at(-1)).toBeNull();
+    expect(useEditorStore.getState().importQueue).toBeNull();
+  });
+
+  it("imports smallest first, so a huge file cannot hold up the rest", async () => {
+    const order: string[] = [];
+    const spy = vi.mocked(mediaLibrary.importFile);
+    spy.mockClear();
+
+    await useEditorStore
+      .getState()
+      .importFiles([file("huge.mp4", 900), file("tiny.mp4", 2), file("mid.mp4", 50)]);
+
+    for (const call of spy.mock.calls) order.push((call[0] as File).name);
+    expect(order).toEqual(["tiny.mp4", "mid.mp4", "huge.mp4"]);
+  });
+
+  it("says something when files are skipped for being the wrong type", async () => {
+    await useEditorStore
+      .getState()
+      .importFiles([file("ok.mp4"), file("notes.txt", 4, "text/plain")]);
+    const messages = useEditorStore.getState().toasts.map((t) => t.message);
+    expect(messages.some((m) => m.includes("skipped"))).toBe(true);
+  });
+
+  it("clears the queue even when every file fails", async () => {
+    vi.mocked(mediaLibrary.importFile).mockRejectedValueOnce(new Error("nope"));
+    await useEditorStore.getState().importFiles([file("bad.mp4")]);
+    expect(useEditorStore.getState().importQueue).toBeNull();
+  });
+});
+
+describe("dropping files on the timeline imports AND places them", () => {
+  const file = (name: string, type = "video/mp4") =>
+    new File([new Uint8Array([1])], name, { type });
+
+  function lanesOfType(type: string) {
+    return currentProject().tracks.filter((t) => t.type === type);
+  }
+
+  it("lays several files end to end on ONE new lane, not one lane each", async () => {
+    const before = lanesOfType("video").length;
+
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("a.mp4"), file("b.mp4"), file("c.mp4")], {
+        startUs: 0,
+      });
+
+    expect(lanesOfType("video")).toHaveLength(before + 1);
+    const lane = lanesOfType("video").at(-1)!;
+    expect(lane.clips).toHaveLength(3);
+    // End to end: the mock reports 1s per asset.
+    expect(lane.clips.map((c) => c.startUs)).toEqual([0, 1e6, 2e6]);
+  });
+
+  it("separates audio onto its own lane", async () => {
+    const videoBefore = lanesOfType("video").length;
+    const audioBefore = lanesOfType("audio").length;
+
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("shot.mp4"), file("music.mp3", "audio/mpeg")], {
+        startUs: 0,
+      });
+
+    expect(lanesOfType("video")).toHaveLength(videoBefore + 1);
+    expect(lanesOfType("audio")).toHaveLength(audioBefore + 1);
+  });
+
+  it("places onto an existing lane without creating one", async () => {
+    const before = lanesOfType("video").length;
+
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("a.mp4")], {
+        trackId: "trk-video",
+        startUs: 0,
+      });
+
+    expect(lanesOfType("video")).toHaveLength(before);
+    expect(
+      currentProject().tracks.find((t) => t.id === "trk-video")!.clips.length,
+    ).toBeGreaterThan(1);
+  });
+
+  it("does nothing when every dropped file is rejected", async () => {
+    const before = currentProject().tracks.length;
+    await useEditorStore
+      .getState()
+      .importFilesToTimeline([file("notes.txt", "text/plain")], { startUs: 0 });
+    expect(currentProject().tracks).toHaveLength(before);
+  });
+});
+
+describe("destructive actions offer their own undo (INV-HIST-005)", () => {
+  const clipIds = () =>
+    currentProject().tracks.flatMap((t) => t.clips.map((c) => c.id));
+
+  it("queues toasts instead of replacing them", () => {
+    useEditorStore.getState().showToast("first");
+    useEditorStore.getState().showToast("second");
+    expect(useEditorStore.getState().toasts.map((t) => t.message)).toEqual([
+      "first",
+      "second",
+    ]);
+  });
+
+  it("keeps the three newest, dropping the oldest", () => {
+    for (const m of ["a", "b", "c", "d"]) useEditorStore.getState().showToast(m);
+    expect(useEditorStore.getState().toasts.map((t) => t.message)).toEqual([
+      "b",
+      "c",
+      "d",
+    ]);
+  });
+
+  it("shows two identical messages as two toasts", () => {
+    // The old timer keyed on message identity, so the second one's dismissal
+    // cleared the first early and the pair read as a single event.
+    useEditorStore.getState().showToast("Unlock the track to edit its clips.");
+    useEditorStore.getState().showToast("Unlock the track to edit its clips.");
+    expect(useEditorStore.getState().toasts).toHaveLength(2);
+  });
+
+  it("offers an Undo that restores a deleted clip", () => {
+    useEditorStore.getState().setSelectedClip("v1");
+    useEditorStore.getState().deleteSelectedClips();
+    expect(clipIds()).not.toContain("v1");
+
+    const toast = useEditorStore.getState().toasts.at(-1)!;
+    expect(toast.action?.label).toBe("Undo");
+
+    toast.action!.run();
+    expect(clipIds()).toContain("v1");
+  });
+
+  it("refuses a stale Undo once history has moved on", () => {
+    useEditorStore.getState().setSelectedClip("v1");
+    useEditorStore.getState().deleteSelectedClips();
+    const toast = useEditorStore.getState().toasts.at(-1)!;
+
+    // The user carries on editing; the toast is still on screen.
+    useEditorStore.getState().execute({
+      label: "later edit",
+      apply: (d) => void (d.name = "renamed"),
+    });
+
+    toast.action!.run();
+
+    // Firing it would have reverted the rename, not the delete.
+    expect(currentProject().name).toBe("renamed");
+    expect(clipIds()).not.toContain("v1");
+  });
+
+  it("names the blast radius when an asset is still in use", () => {
+    // trk-video's only clip references asset-1 (see the shared beforeEach).
+    useEditorStore.getState().removeAsset("asset-1");
+    const toast = useEditorStore.getState().toasts.at(-1)!;
+    expect(toast.message).toContain("1 clip");
+    expect(toast.action?.label).toBe("Undo");
+  });
+});
+
+describe("moveClipToNewTrack — the phantom lane's commit (INV-STORE-005)", () => {
+  function laneWithTwoClips() {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          clips: [
+            { id: "a", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+            { id: "b", startUs: 1e6, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+          ],
+        },
+      ],
+    });
+  }
+
+  const trackOf = (clipId: string) =>
+    currentProject().tracks.find((t) => t.clips.some((c) => c.id === clipId))!;
+
+  it("creates the lane and moves the clip in ONE undoable command", () => {
+    laneWithTwoClips();
+    const before = currentProject().tracks.length;
+
+    useEditorStore.getState().moveClipToNewTrack("b", 4e6);
+
+    expect(currentProject().tracks).toHaveLength(before + 1);
+    expect(trackOf("b").id).not.toBe("trk-video");
+    expect(trackOf("b").type).toBe("video");
+    expect(trackOf("b").clips.find((c) => c.id === "b")!.startUs).toBe(4e6);
+    // The lane and the move undo together — a drop is one action to the user.
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks).toHaveLength(before);
+    expect(trackOf("b").id).toBe("trk-video");
+  });
+
+  it("keeps an audio clip on an audio lane", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-audio",
+          type: "audio",
+          name: "Audio",
+          clips: [{ id: "m", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClipToNewTrack("m", 2e6);
+    expect(trackOf("m").type).toBe("audio");
+  });
+
+  it("refuses a clip on a locked lane", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          locked: true,
+          clips: [{ id: "a", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClipToNewTrack("a", 3e6);
+
+    expect(currentProject().tracks).toHaveLength(1);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+
+  it("does not stack lanes for a caption clip — only media lanes stack", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-caption",
+          type: "caption",
+          name: "Captions",
+          clips: [{ id: "c", startUs: 0, durationUs: 1e6, caption: { text: "hi", words: [] } }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClipToNewTrack("c", 2e6);
+
+    expect(currentProject().tracks).toHaveLength(1);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+});
+
+describe("group move (INV-STORE-004)", () => {
+  /** Two clips on the base video lane, with a gap and then a blocker. */
+  function laneWithGroup() {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          clips: [
+            { id: "a", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+            { id: "b", startUs: 2e6, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+            { id: "blocker", startUs: 4e6, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+          ],
+        },
+      ],
+    });
+  }
+
+  const clipById = (id: string) =>
+    currentProject().tracks.flatMap((t) => t.clips).find((c) => c.id === id)!;
+
+  it("moves the whole selection by one delta, as ONE undoable command", () => {
+    laneWithGroup();
+    useEditorStore.getState().moveClips(["a", "b"], 500_000);
+
+    expect(clipById("a").startUs).toBe(500_000);
+    expect(clipById("b").startUs).toBe(2_500_000);
+    // One entry, not one per clip — undo has to put the group back at once.
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    useEditorStore.getState().undo();
+    expect(clipById("a").startUs).toBe(0);
+    expect(clipById("b").startUs).toBe(2e6);
+  });
+
+  it("clamps the group so the selection keeps its shape", () => {
+    laneWithGroup();
+    // `b` has 1s before the blocker even though `a` has room for 3s.
+    useEditorStore.getState().moveClips(["a", "b"], 3e6);
+
+    expect(clipById("b").startUs).toBe(3e6);
+    expect(clipById("a").startUs).toBe(1e6);
+    // The gap between them is the whole point of moving them together.
+    expect(clipById("b").startUs - clipById("a").startUs).toBe(2e6);
+  });
+
+  it("does not touch history when the move resolves to nothing", () => {
+    laneWithGroup();
+    useEditorStore.getState().moveClips(["a", "b"], -5e6); // already at origin
+    expect(clipById("a").startUs).toBe(0);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+
+  it("skips clips on locked lanes and moves the rest", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          clips: [{ id: "free", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+        {
+          id: "trk-audio",
+          type: "audio",
+          name: "Audio",
+          locked: true,
+          clips: [{ id: "pinned", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClips(["free", "pinned"], 1e6);
+
+    expect(clipById("free").startUs).toBe(1e6);
+    expect(clipById("pinned").startUs).toBe(0);
+  });
+});
+
+describe("asset removal keeps undo whole (INV-RES-004)", () => {
+  beforeEach(() => {
+    registeredFiles.clear();
+    vi.mocked(mediaLibrary.remove).mockClear();
+  });
+
+  /** Imports one video and places it, so a removal has clips to take with it. */
+  async function importAndPlaceVideo() {
+    const file = new File([new Uint8Array([1])], "shot.mp4", { type: "video/mp4" });
+    const [asset] = await useEditorStore.getState().importFiles([file]);
+    useEditorStore.getState().addAssetToTimeline(asset.id);
+    return asset;
+  }
+
+  function clipsUsing(assetId: string) {
+    return currentProject()
+      .tracks.flatMap((t) => t.clips)
+      .filter((c) => c.assetId === assetId);
+  }
+
+  it("does not tear down media while the removal is still undoable", async () => {
+    const asset = await importAndPlaceVideo();
+
+    useEditorStore.getState().removeAsset(asset.id);
+
+    expect(currentProject().mediaAssets.map((a) => a.id)).not.toContain(asset.id);
+    // The file has to outlive the removal — ⌘Z can still bring the clips back.
+    expect(mediaLibrary.remove).not.toHaveBeenCalled();
+    expect(registeredFiles.has(asset.id)).toBe(true);
+  });
+
+  it("undo restores the clips AND the media they point at", async () => {
+    const asset = await importAndPlaceVideo();
+    const before = clipsUsing(asset.id).length;
+    expect(before).toBeGreaterThan(0);
+
+    useEditorStore.getState().removeAsset(asset.id);
+    useEditorStore.getState().undo();
+
+    expect(clipsUsing(asset.id)).toHaveLength(before);
+    expect(currentProject().mediaAssets.map((a) => a.id)).toContain(asset.id);
+    // Restoring clips whose file was already destroyed is the actual bug this
+    // guards: they came back rendering black and vanished from the export.
+    expect(registeredFiles.has(asset.id)).toBe(true);
+  });
+
+  it("releases media once no reachable history state names the asset", async () => {
+    const asset = await importAndPlaceVideo();
+    useEditorStore.getState().removeAsset(asset.id);
+    expect(registeredFiles.has(asset.id)).toBe(true);
+
+    // A new project drops the history that was keeping the asset alive.
+    useEditorStore.getState().resetToNewProject();
+
+    expect(mediaLibrary.remove).toHaveBeenCalledWith(asset.id);
+    expect(registeredFiles.has(asset.id)).toBe(false);
   });
 });
 
@@ -266,6 +702,280 @@ describe("audio asset routing", () => {
     const videoTracks = currentProject().tracks.filter((track) => track.type === "video");
     expect(videoTracks[0].clips.some((clip) => clip.assetId === "vid-main")).toBe(true);
     expect(videoTracks[1].clips.some((clip) => clip.assetId === "vid-main")).toBe(false);
+  });
+});
+
+describe("drop-zone track assignment (Phase 0.1)", () => {
+  function mediaAsset(id: string, type: "video" | "audio"): MediaAsset {
+    return {
+      id,
+      name: `${id}.mp4`,
+      type,
+      mimeType: type === "video" ? "video/mp4" : "audio/mpeg",
+      sizeBytes: 1,
+      metadata: { durationUs: 2_000_000, hasAudio: true },
+    };
+  }
+
+  function emptyTracks() {
+    return [
+      { id: "trk-hook", type: "hook" as const, name: "Hook", clips: [] },
+      { id: "trk-cta", type: "cta" as const, name: "CTA", clips: [] },
+      { id: "trk-caption", type: "caption" as const, name: "Captions", clips: [] },
+      { id: "trk-video", type: "video" as const, name: "Main", clips: [] },
+      { id: "trk-audio", type: "audio" as const, name: "Music", clips: [] },
+    ];
+  }
+
+  it("creates a new content-typed lane when dropping on empty timeline space", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-b", "video")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-video"
+          ? {
+              ...t,
+              clips: [
+                { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-main" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    useEditorStore.getState().dropAssetToNewTrack("vid-b", 6_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(2);
+    expect(videoTracks[1].name).toBe("B-roll");
+    expect(videoTracks[1].clips[0].assetId).toBe("vid-b");
+    expect(videoTracks[1].clips[0].startUs).toBe(6_000_000);
+  });
+
+  it("bootstraps the hidden empty lane when no compatible lane has content", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-a", "video")],
+      tracks: emptyTracks(),
+    });
+
+    useEditorStore.getState().dropAssetToNewTrack("vid-a", 1_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(1);
+    expect(videoTracks[0].clips[0].assetId).toBe("vid-a");
+  });
+
+  it("names a second audio lane SFX when content already exists", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("aud-2", "audio")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-audio"
+          ? {
+              ...t,
+              clips: [
+                { id: "a1", startUs: 0, durationUs: 5_000_000, assetId: "aud-1" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    useEditorStore.getState().dropAssetToNewTrack("aud-2", 0);
+
+    const audioTracks = currentProject().tracks.filter((t) => t.type === "audio");
+    expect(audioTracks).toHaveLength(2);
+    expect(audioTracks[1].name).toBe("SFX");
+  });
+
+  it("routes a row drop landing ON an existing clip to a new overlay lane", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-b", "video")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-video"
+          ? {
+              ...t,
+              clips: [
+                { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-main" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    // 2s is strictly inside the 0–5s clip → overlay intent.
+    useEditorStore.getState().dropAssetToTrack("vid-b", "trk-video", 2_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(2);
+    expect(videoTracks[0].clips).toHaveLength(1); // main lane untouched
+    expect(videoTracks[1].clips[0].startUs).toBe(2_000_000);
+  });
+
+  it("a row drop on free space stays on that row", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [mediaAsset("vid-b", "video")],
+      tracks: emptyTracks().map((t) =>
+        t.id === "trk-video"
+          ? {
+              ...t,
+              clips: [
+                { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-main" },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    useEditorStore.getState().dropAssetToTrack("vid-b", "trk-video", 5_000_000);
+
+    const videoTracks = currentProject().tracks.filter((t) => t.type === "video");
+    expect(videoTracks).toHaveLength(1);
+    expect(videoTracks[0].clips).toHaveLength(2);
+    expect(videoTracks[0].clips[1].startUs).toBe(5_000_000);
+  });
+});
+
+describe("track rename (Phase 0.3)", () => {
+  it("renames a lane and the rename is undoable", () => {
+    useEditorStore.getState().renameTrack("trk-video", "My Main");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.name).toBe("My Main");
+
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.name).not.toBe("My Main");
+  });
+
+  it("ignores blank names", () => {
+    const before = currentProject().tracks.find((t) => t.id === "trk-video")!.name;
+    useEditorStore.getState().renameTrack("trk-video", "   ");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.name).toBe(before);
+  });
+});
+
+describe("locked tracks are read-only", () => {
+  function lockedSetup() {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [
+        {
+          id: "vid-l",
+          name: "l.mp4",
+          type: "video",
+          mimeType: "video/mp4",
+          sizeBytes: 1,
+          metadata: { durationUs: 5_000_000, hasAudio: true },
+        },
+      ],
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video" as const,
+          name: "Main",
+          locked: true,
+          clips: [
+            { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+        { id: "trk-video-2", type: "video" as const, name: "B-roll", clips: [] },
+      ],
+    });
+  }
+
+  it("blocks deleting clips on locked lanes", () => {
+    lockedSetup();
+    useEditorStore.setState({ selectedClipId: "v1", selectedClipIds: ["v1"] });
+    useEditorStore.getState().deleteSelectedClips();
+    expect(currentProject().tracks[0].clips).toHaveLength(1);
+
+    useEditorStore.getState().deleteClipById("v1");
+    expect(currentProject().tracks[0].clips).toHaveLength(1);
+  });
+
+  it("deletes only the editable part of a mixed selection, keeping locked clips selected", () => {
+    lockedSetup();
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: [
+        ...currentProject().tracks,
+        {
+          id: "trk-video-3",
+          type: "video" as const,
+          name: "Overlay",
+          clips: [
+            { id: "v2", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+      ],
+    });
+    useEditorStore.setState({
+      selectedClipId: "v2",
+      selectedClipIds: ["v1", "v2"],
+    });
+    useEditorStore.getState().deleteSelectedClips();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+    expect(currentProject().tracks.find((t) => t.id === "trk-video-3")!.clips).toHaveLength(0);
+    // The locked clip stays selected so the skip is visible.
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["v1"]);
+  });
+
+  it("blocks duplicating locked clips", () => {
+    lockedSetup();
+    useEditorStore.setState({ selectedClipId: "v1", selectedClipIds: ["v1"] });
+    useEditorStore.getState().duplicateSelectedClips();
+    expect(currentProject().tracks.flatMap((t) => t.clips)).toHaveLength(1);
+  });
+
+  it("blocks gizmo transforms on locked clips", () => {
+    lockedSetup();
+    useEditorStore.getState().updateClipTransform("v1", { x: 0.5 });
+    expect(currentProject().tracks[0].clips[0].transform).toBeUndefined();
+  });
+
+  it("blocks moving clips into AND out of a locked lane", () => {
+    lockedSetup();
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video" as const,
+          name: "Main",
+          locked: true,
+          clips: [
+            { id: "v1", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+        {
+          id: "trk-video-2",
+          type: "video" as const,
+          name: "B-roll",
+          clips: [
+            { id: "v2", startUs: 0, durationUs: 5_000_000, assetId: "vid-l" },
+          ],
+        },
+      ],
+    });
+
+    // Into the locked lane.
+    useEditorStore.getState().moveClipToTrack("v2", "trk-video");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+    expect(currentProject().tracks.find((t) => t.id === "trk-video-2")!.clips).toHaveLength(1);
+
+    // Out of the locked lane.
+    useEditorStore.getState().moveClipToTrack("v1", "trk-video-2");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+    expect(currentProject().tracks.find((t) => t.id === "trk-video-2")!.clips).toHaveLength(1);
+  });
+
+  it("allows everything again once the lane is unlocked", () => {
+    lockedSetup();
+    useEditorStore.getState().toggleTrackLocked("trk-video");
+    useEditorStore.setState({ selectedClipId: "v1", selectedClipIds: ["v1"] });
+    useEditorStore.getState().deleteSelectedClips();
+    expect(currentProject().tracks[0].clips).toHaveLength(0);
   });
 });
 

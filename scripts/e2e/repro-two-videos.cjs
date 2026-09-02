@@ -31,7 +31,7 @@ async function main() {
   page.on("console", (m) => logs.push(`[${m.type()}] ${m.text()}`));
   page.on("pageerror", (e) => logs.push(`[PAGEERROR] ${e.message}`));
   await page.setViewport({ width: 1600, height: 1000 });
-  await page.goto("http://localhost:3000/editor", {
+  await page.goto(`${process.env.REELCUT_BASE_URL || "http://localhost:5173"}/editor`, {
     waitUntil: "networkidle2",
     timeout: 60000,
   });

@@ -41,9 +41,11 @@ import {
   mergeCaptionClips as opMergeCaptions,
   moveClip as opMoveClip,
   moveClipToTrack as opMoveClipToTrack,
+  resolveGroupMoveUs,
   moveTrackWithinGroup as opMoveTrackWithinGroup,
   reconcileCaptionWords,
   removeTrack as opRemoveTrack,
+  renameTrack as opRenameTrack,
   splitClipAt,
   trimClip as opTrimClip,
   trimClipToSide as opTrimClipToSide,
@@ -58,11 +60,68 @@ import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
 import { projectRepository } from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
+import {
+  assetImportCompleted,
+  assetImportFailed,
+  assetImportStarted,
+  captionsMerged,
+  clipAdded,
+  clipDeleted,
+  clipSplit,
+  filterApplied,
+  registerProjectProvider,
+  startEditorSession,
+  textAdded,
+  transitionSet,
+} from "../telemetry";
 
-export type ActivePanel = "media" | "captions" | "hooks" | "cta" | "settings";
+
+/** Which panel the mobile bottom sheet is showing (null = closed). */
+export type MobileSheetPanel =
+  | "media"
+  | "inspector"
+  | "captions"
+  | "hooks"
+  | "cta"
+  | "filters"
+  | "volume"
+  | "timing"
+  | "aspect"
+  | null;
+
+/** Which generator tool the right-hand inspector shows while no clip is
+ *  selected. Selection-based content always wins over this. */
+export type InspectorTool = "captions" | "hooks" | "cta";
 
 /** How vertical space is split between preview and timeline. */
 export type LayoutMode = "flexible" | "preview" | "timeline";
+
+/** A thing the user can do about a toast — in practice, undo what caused it. */
+export interface ToastAction {
+  label: string;
+  run(): void;
+}
+
+export interface Toast {
+  id: string;
+  message: string;
+  action?: ToastAction;
+}
+
+/** How the project's persistence is doing, for the header's save readout. */
+export type SaveState = "idle" | "saving" | "saved" | "error";
+
+/**
+ * A lane that does not exist yet, shown while a drag is heading somewhere that
+ * would create one. It is drawn, it is never in the project, and it becomes
+ * real only if the drop is finalised.
+ */
+export interface PhantomLane {
+  trackType: "video" | "audio";
+  startUs: number;
+  durationUs: number;
+  label: string;
+}
 
 /** A non-persistent visual stand-in for a clip being dragged across tracks. */
 export interface TimelineDragPreview {
@@ -74,6 +133,17 @@ export interface TimelineDragPreview {
   label: string;
 }
 
+/**
+ * Locked lanes reject clip mutations from ANY path — the row's drag handlers
+ * are only one route in. Every clip-mutating action consults the clip's
+ * track so a lock is actually a lock: gizmo transforms, inspector edits and
+ * clipboard flows all reach the same clips. Returns the clip's track, or
+ * null when the clip doesn't exist.
+ */
+function trackOfClip(project: EditorProject, clipId: string) {
+  return findClip(project, clipId)?.track ?? null;
+}
+
 export interface EditorUIState {
   /** Primary selection — drives the inspector panels. */
   selectedClipId: string | null;
@@ -82,15 +152,39 @@ export interface EditorUIState {
   playheadUs: number;
   zoom: number; // pixels per second on the timeline
   isPlaying: boolean;
-  activePanel: ActivePanel;
+  /** Left media sidebar visibility — ⌘J slides it away like a VS Code panel. */
+  mediaPanelOpen: boolean;
+  /** Right inspector visibility — ⌘B. */
+  inspectorOpen: boolean;
+  /** Generator tool shown in the inspector while nothing is selected. */
+  inspectorTool: InspectorTool;
   isExporting: boolean;
-  toastMessage: string | null;
+  /** Newest last. A queue, not a slot: importing five files where three fail
+   *  used to show one message and drop the rest. */
+  toasts: Toast[];
+  saveState: SaveState;
+  lastSavedAt: number | null;
   /** Preview/timeline space split. */
   layoutMode: LayoutMode;
   /** Transient cross-lane drag feedback — never persisted. */
   dropTargetTrackId: string | null;
   /** Ghost clip rendered on a compatible destination lane during a drag. */
   timelineDragPreview: TimelineDragPreview | null;
+  /** Offset every SELECTED clip is currently being dragged by, while a
+   *  multi-clip drag is in flight. Transient — null at rest. */
+  groupDragDeltaUs: number | null;
+  /** Lane-to-be, rendered while a drag would land on a new layer. Transient. */
+  phantomLane: PhantomLane | null;
+  /** In-flight import, so the library can show what is coming and how far
+   *  along it is. Null when nothing is importing. */
+  importQueue: { total: number; done: number; names: string[] } | null;
+  /** Lanes collapsed to a reference strip. UI-only: which lanes you want thin
+   *  on a small screen is a view preference, not a property of the edit. */
+  collapsedTrackIds: string[];
+  /** Asset currently being dragged out of the Media panel. HTML5 drag data is
+   *  not readable during `dragover` in every engine, so the id is parked here
+   *  on `dragstart` — that is what lets the drop preview be truthful. */
+  draggingAssetId: string | null;
   /** Whether clip drags latch onto neighbouring edges and the playhead. */
   snapEnabled: boolean;
   /** Timeline position of the snap currently holding a drag, for the
@@ -98,6 +192,8 @@ export interface EditorUIState {
   activeSnapUs: number | null;
   /** Loop playback: wrap to 0 at the end of the timeline instead of stopping. */
   loopPlayback: boolean;
+  /** Which panel the mobile bottom sheet is showing (null = closed). */
+  mobileSheetPanel: MobileSheetPanel;
 }
 
 export interface EditorStore extends EditorUIState {
@@ -124,7 +220,11 @@ export interface EditorStore extends EditorUIState {
   canRedo(): boolean;
 
   // --- ui state ---
-  setActivePanel(panel: ActivePanel): void;
+  toggleMediaPanel(): void;
+  toggleInspector(): void;
+  /** Explicit inspector open/close (contextual toolbar "Edit" action). */
+  setInspectorOpen(open: boolean): void;
+  setInspectorTool(tool: InspectorTool): void;
   setSelectedClip(clipId: string | null): void;
   /** Add/remove a clip from the selection (shift/cmd-click). */
   toggleClipSelection(clipId: string): void;
@@ -132,9 +232,21 @@ export interface EditorStore extends EditorUIState {
   selectClips(clipIds: string[]): void;
   /** Delete every clip in the current selection as one undoable command. */
   deleteSelectedClips(): void;
+  /** Offset every selected clip by one delta, as ONE undoable command. The
+   *  delta is clamped so the whole selection keeps its shape. */
+  moveClips(clipIds: string[], deltaUs: number): void;
+  /** Transient multi-drag offset the track rows render against. */
+  setGroupDragDelta(deltaUs: number | null): void;
   setZoom(zoom: number): void;
   setLayoutMode(mode: LayoutMode): void;
-  showToast(message: string): void;
+  /** `action` is rendered as a button in the toast — the only place a
+   *  destructive action can offer its own undo. */
+  showToast(message: string, action?: ToastAction): void;
+  dismissToast(id: string): void;
+  /** Open the mobile bottom sheet to a specific panel. */
+  openMobileSheet(panel: NonNullable<MobileSheetPanel>): void;
+  /** Close the mobile bottom sheet. */
+  closeMobileSheet(): void;
 
   // --- playback (driven by PlaybackController) ---
   _setPlayhead(us: number): void;
@@ -145,9 +257,19 @@ export interface EditorStore extends EditorUIState {
   /** Adds an asset to the timeline: at the playhead when it fits without
    *  overlapping, otherwise the next free gap / end of the lane. */
   addAssetToTimeline(assetId: string): void;
+  /** Imports dropped FILES and places them, which is what dropping a file on
+   *  the timeline plainly means. */
+  importFilesToTimeline(
+    files: FileList | File[],
+    target: { trackId?: string; startUs: number },
+  ): Promise<void>;
   /** Drops an asset onto a specific track row at a timeline position
-   *  (drag-and-drop from the Media panel). */
+   *  (drag-and-drop from the Media panel). Landing directly ON an existing
+   *  clip routes to a NEW lane (overlay/B-roll intent) instead of nudging. */
   dropAssetToTrack(assetId: string, trackId: string, startUs: number): void;
+  /** Drops an asset onto empty timeline space — creates a new content-typed
+   *  lane (B-roll / Overlay / Music…) and places the clip there. */
+  dropAssetToNewTrack(assetId: string, startUs: number): void;
   removeAsset(assetId: string): void;
   filmstrips: Record<string, string[]>;
   waveforms: Record<string, Float32Array>;
@@ -190,6 +312,8 @@ export interface EditorStore extends EditorUIState {
   addTimelineTrack(type: EditorProject["tracks"][number]["type"]): void;
   removeTimelineTrack(trackId: string): void;
   moveTrackLayer(trackId: string, direction: -1 | 1): void;
+  /** User rename of a lane label (double-click in the gutter). Undoable. */
+  renameTrack(trackId: string, name: string): void;
   toggleTrackMuted(trackId: string): void;
   toggleTrackHidden(trackId: string): void;
   toggleTrackLocked(trackId: string): void;
@@ -197,6 +321,11 @@ export interface EditorStore extends EditorUIState {
   moveClipToTrack(clipId: string, targetTrackId: string, newStartUs?: number): void;
   setDropTargetTrack(trackId: string | null): void;
   setTimelineDragPreview(preview: TimelineDragPreview | null): void;
+  setPhantomLane(lane: PhantomLane | null): void;
+  setDraggingAsset(assetId: string | null): void;
+  toggleTrackCollapsed(trackId: string): void;
+  /** Moves an existing clip onto a NEW lane of its own kind, as one command. */
+  moveClipToNewTrack(clipId: string, startUs: number): void;
   toggleSnapping(): void;
   setActiveSnap(us: number | null): void;
   toggleLoop(): void;
@@ -269,18 +398,71 @@ export const playbackController = new PlaybackController({
 // Autosave
 // ---------------------------------------------------------------------------
 
+/**
+ * Releases media for assets no reachable history state references any more.
+ *
+ * Tearing media down inside `removeAsset` is what made undo a lie: the clip
+ * removal went through `execute()` and was undoable, but the two lines after
+ * it — dropping the File and destroying the decode session — were not. Undo
+ * restored clips whose `assetId` no longer resolved, so they rendered black
+ * and `getFileForAsset` silently omitted them from the export.
+ *
+ * A resource may only be released once undo can no longer bring its asset
+ * back. Sweeping is cheap (≤51 snapshots × a handful of assets) but it runs
+ * only where assets actually leave the project — removal and project
+ * replacement — not on every `execute()`, which fires per keystroke in the
+ * caption inspector. → INV-RES-004
+ */
+function releaseUnreachableAssets(): void {
+  const reachable = new Set<string>();
+  for (const project of history.reachableProjects) {
+    for (const asset of project.mediaAssets) reachable.add(asset.id);
+  }
+  for (const assetId of mediaLibrary.registeredAssetIds()) {
+    if (reachable.has(assetId)) continue;
+    mediaLibrary.remove(assetId);
+    previewAudio.forgetAsset(assetId);
+  }
+}
+
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleAutosave(): void {
   if (autosaveTimer) clearTimeout(autosaveTimer);
+  // "saving" covers the debounce window too, deliberately: for the 900ms
+  // before the write starts the edit is real and unsaved, and that is exactly
+  // the window in which closing the tab used to lose it silently.
+  useEditorStore.setState({ saveState: "saving" });
   autosaveTimer = setTimeout(async () => {
+    autosaveTimer = null;
     const { project } = useEditorStore.getState();
     try {
       await projectRepository.save(project);
+      useEditorStore.setState({ saveState: "saved", lastSavedAt: Date.now() });
     } catch (err) {
+      // A failed save is the one message the user must not miss — quota
+      // exceeded is the realistic one once a project holds several videos.
       console.warn("[autosave] failed", err);
+      useEditorStore.setState({ saveState: "error" });
     }
   }, 900);
+}
+
+/**
+ * An Undo action for a toast, which refuses to fire once history has moved on.
+ *
+ * Without the depth check a stale toast is a trap: delete a clip, make two
+ * more edits, then hit the Undo still sitting on screen and you revert the
+ * wrong thing.
+ */
+function undoAction(get: () => EditorStore): ToastAction {
+  const depth = get().past.length;
+  return {
+    label: "Undo",
+    run: () => {
+      if (get().past.length === depth) get().undo();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -300,9 +482,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   zoom: 60,
   layoutMode: "flexible",
   isPlaying: false,
-  activePanel: "media",
+  mediaPanelOpen: true,
+  inspectorOpen: true,
+  inspectorTool: "captions",
   isExporting: false,
-  toastMessage: null,
+  toasts: [],
+  saveState: "idle",
+  lastSavedAt: null,
 
   generatingCaptions: false,
   captionMockNotice: false,
@@ -310,12 +496,22 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   waveforms: {},
   dropTargetTrackId: null,
   timelineDragPreview: null,
+  groupDragDeltaUs: null,
+  phantomLane: null,
+  draggingAssetId: null,
+  collapsedTrackIds: [],
+  importQueue: null,
    snapEnabled: true,
    activeSnapUs: null,
    clipboard: null,
    loopPlayback: false,
+   mobileSheetPanel: null,
 
   async initialize() {
+    // Editor session telemetry — one session per page load, ended on
+    // pagehide/backgrounding (see telemetry/session.ts).
+    startEditorSession(get().project);
+    registerProjectProvider(() => get().project);
     try {
       const lastId = await projectRepository.getLastProjectId();
       if (lastId) {
@@ -340,6 +536,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   resetToNewProject() {
     history.reset(createEmptyProject());
+    // History is gone, so nothing can reach the old project's media any more.
+    releaseUnreachableAssets();
     set({
       project: history.current,
       past: [],
@@ -347,6 +545,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       playheadUs: 0,
       selectedClipId: null,
       selectedClipIds: [],
+      toasts: [],
     });
     previewAudio.stop();
     scheduleAutosave();
@@ -363,6 +562,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       playheadUs: 0,
       selectedClipId: null,
       selectedClipIds: [],
+      // A toast outliving the project it referred to is a trap: its Undo
+      // would act on history that no longer exists.
+      toasts: [],
     });
   },
 
@@ -389,7 +591,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   canUndo: () => history.undoDepth > 0,
   canRedo: () => history.redoDepth > 0,
 
-  setActivePanel: (panel) => set({ activePanel: panel }),
+  toggleMediaPanel: () => set((s) => ({ mediaPanelOpen: !s.mediaPanelOpen })),
+  toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
+  setInspectorOpen: (open) => set({ inspectorOpen: open }),
+  setInspectorTool: (tool) => set({ inspectorTool: tool }),
   setSelectedClip: (clipId) =>
     set({ selectedClipId: clipId, selectedClipIds: clipId ? [clipId] : [] }),
   toggleClipSelection: (clipId) => {
@@ -409,12 +614,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     }),
   setZoom: (zoom) => set({ zoom: Math.min(300, Math.max(12, zoom)) }),
   setLayoutMode: (mode) => set({ layoutMode: mode }),
-  showToast(message) {
-    set({ toastMessage: message });
-    setTimeout(() => {
-      if (get().toastMessage === message) set({ toastMessage: null });
-    }, 3200);
+  showToast(message, action) {
+    const id = uid("toast-");
+    // Three at once is the point where a stack stops being readable; the
+    // oldest goes rather than the newest being dropped.
+    set({ toasts: [...get().toasts, { id, message, action }].slice(-3) });
+    // An actionable toast has to outlast the moment of surprise — you cannot
+    // reach for Undo in the same 3.2s you spent realising you needed it.
+    setTimeout(() => get().dismissToast(id), action ? 7000 : 3200);
   },
+
+  dismissToast(id) {
+    set({ toasts: get().toasts.filter((t) => t.id !== id) });
+  },
+  openMobileSheet: (panel) => set({ mobileSheetPanel: panel }),
+  closeMobileSheet: () => set({ mobileSheetPanel: null }),
 
   _setPlayhead: (us) => set({ playheadUs: us }),
 
@@ -442,10 +656,23 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         /\.(mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|jpe?g|png|webp|gif|avif)$/i.test(f.name),
     );
     const imported: MediaAsset[] = [];
+    if (files.length === 0) return imported;
+    // Smallest first: a 4GB video should not hold up the three stills behind
+    // it, and the user can start working the moment anything lands.
+    files.sort((a, b) => a.size - b.size);
+    // Announced BEFORE the first decode. Import is serial and can take tens of
+    // seconds; with no state at all the panel simply sat there and people
+    // clicked Import a second time.
+    set({
+      importQueue: { total: files.length, done: 0, names: files.map((f) => f.name) },
+    });
     for (const file of files) {
+      const importStartedMs = performance.now();
+      assetImportStarted(file);
       try {
         const asset = await mediaLibrary.importFile(file);
         imported.push(asset);
+        assetImportCompleted(asset, performance.now() - importStartedMs);
 
         get().execute({
           label: `Import ${file.name}`,
@@ -463,13 +690,84 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         // Background enrichment: filmstrip/thumbnail + waveform.
         void enrichAsset(asset, set, get);
       } catch (err) {
+        assetImportFailed(file, err, performance.now() - importStartedMs);
         console.error("[import] failed", file.name, err);
         get().showToast(
           err instanceof Error ? err.message : `Couldn't import ${file.name}`,
         );
+      } finally {
+        const q = get().importQueue;
+        if (q) {
+          set({
+            importQueue: {
+              ...q,
+              done: q.done + 1,
+              names: q.names.filter((n) => n !== file.name),
+            },
+          });
+        }
       }
     }
+    set({ importQueue: null });
+    // Files the type filter rejected used to vanish without a word.
+    const rejected = Array.from(fileList).length - files.length;
+    if (rejected > 0) {
+      get().showToast(
+        rejected === 1
+          ? "One file was skipped — unsupported format"
+          : `${rejected} files were skipped — unsupported format`,
+      );
+    }
     return imported;
+  },
+
+  async importFilesToTimeline(files, target) {
+    const assets = await get().importFiles(files);
+    if (assets.length === 0) return;
+    const startUs = Math.max(0, Math.round(target.startUs));
+
+    // Onto an existing lane: reuse the single-asset path, which already knows
+    // about lane compatibility, overlay intent and gap-finding. Each asset
+    // asks for the same spot and `findFreeStartUs` lays them out in sequence.
+    if (target.trackId) {
+      for (const asset of assets) {
+        get().dropAssetToTrack(asset.id, target.trackId, startUs);
+      }
+      return;
+    }
+
+    // Onto empty canvas: ONE new lane per kind, clips end to end, one command.
+    // Looping `dropAssetToNewTrack` would give three files three layers.
+    const video = assets.filter((a) => a.type !== "audio");
+    const audio = assets.filter((a) => a.type === "audio");
+    get().execute({
+      label: assets.length > 1 ? `Add ${assets.length} clips` : "Add clip",
+      apply(draft) {
+        for (const [kind, group] of [
+          ["video", video],
+          ["audio", audio],
+        ] as const) {
+          if (group.length === 0) continue;
+          const track = opAddTrack(draft, kind);
+          let cursorUs = startUs;
+          for (const asset of group) {
+            const durationUs =
+              asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US;
+            addClipToTrackById(draft, track.id, {
+              startUs: cursorUs,
+              durationUs,
+              sourceStartUs: 0,
+              // Stills have no intrinsic length: omit sourceDurationUs so
+              // trim-end can extend them arbitrarily.
+              sourceDurationUs:
+                asset.type === "image" ? undefined : asset.metadata.durationUs,
+              assetId: asset.id,
+            });
+            cursorUs += durationUs;
+          }
+        }
+      },
+    });
   },
 
   addAssetToTimeline(assetId) {
@@ -533,6 +831,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (newClipId) {
       set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
     }
+    clipAdded(asset.type, "panel");
     if (placedStartUs >= prevDurationUs && placedStartUs > playheadUs) {
       playbackController.seekTo(placedStartUs);
     }
@@ -543,6 +842,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const asset = project.mediaAssets.find((a) => a.id === assetId);
     const track = project.tracks.find((t) => t.id === trackId);
     if (!asset || !track) return;
+    if (track.locked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+
+    // Drop-zone semantics (Phase 0.1): landing directly ON an existing clip
+    // signals overlay intent — the clip goes to a NEW lane instead of
+    // nudging the running sequence forward.
+    const landsOnClip = track.clips.some(
+      (c) => startUs > c.startUs && startUs < c.startUs + c.durationUs,
+    );
+    if (landsOnClip) {
+      get().dropAssetToNewTrack(assetId, startUs);
+      return;
+    }
 
     // Lane compatibility mirrors canPlaceClipOnTrack for fresh assets.
     const wantsAudioLane = asset.type === "audio";
@@ -590,9 +904,85 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (newClipId) {
       set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
     }
+    clipAdded(asset.type, "lane-drop");
+  },
+
+  dropAssetToNewTrack(assetId, startUs) {
+    const { project } = get();
+    const asset = project.mediaAssets.find((a) => a.id === assetId);
+    if (!asset) return;
+    const durationUs =
+      asset.metadata.durationUs || (asset.type === "image" ? DEFAULT_IMAGE_DURATION_US : 0);
+    if (durationUs <= 0) return;
+
+    const trackType = asset.type === "audio" ? "audio" : "video";
+    // A compatible lane with no clips is invisible (empty lanes are hidden),
+    // so dropping "onto the canvas" bootstraps THAT lane instead of stacking
+    // up anonymous B-roll lanes when the edit hasn't started yet.
+    const hasContent = project.tracks.some(
+      (t) => t.type === trackType && t.clips.length > 0,
+    );
+    // A locked lane can't be bootstrapped into, even when empty.
+    const emptyCompatibleLocked =
+      !hasContent &&
+      project.tracks.some((t) => t.type === trackType && t.locked);
+    if (emptyCompatibleLocked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+    // PiP-still semantics match dropAssetToTrack: an image dropped onto a NEW
+    // lane while main footage exists becomes a centered picture-in-picture.
+    const hasMainVideo =
+      asset.type === "image" &&
+      project.tracks.some((t) =>
+        t.type === "video" &&
+        t.clips.some((c) => c.assetId &&
+          project.mediaAssets.find((a) => a.id === c.assetId)?.type === "video"));
+
+    let newClipId: string | null = null;
+    get().execute({
+      label: "Add clip on new lane",
+      apply(draft) {
+        let targetTrackId: string;
+        if (hasContent) {
+          // Phase 0.1: empty canvas space below existing content → new track,
+          // auto-named by content type ("B-roll", "Overlay", "SFX"…).
+          targetTrackId = opAddTrack(draft, trackType).id;
+        } else {
+          const existing = draft.tracks.find((t) => t.type === trackType);
+          targetTrackId = existing?.id ?? opAddTrack(draft, trackType).id;
+        }
+        const track = draft.tracks.find((t) => t.id === targetTrackId);
+        if (!track) return;
+        newClipId = addClipToTrackById(draft, targetTrackId, {
+          // addClipToTrackById nudges to the next free gap on the lane.
+          startUs: Math.max(0, Math.round(startUs)),
+          durationUs,
+          sourceStartUs: 0,
+          // Stills have no intrinsic length: omit sourceDurationUs so
+          // trim-end can extend them arbitrarily.
+          sourceDurationUs: asset.type === "image" ? undefined : asset.metadata.durationUs,
+          assetId: asset.id,
+          transform: hasMainVideo
+            ? { x: 0, y: 0.22, scaleX: 0.5, scaleY: 0.5, rotation: 0, opacity: 1 }
+            : undefined,
+        });
+      },
+    });
+    if (newClipId) {
+      set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
+    }
+    clipAdded(asset.type, "canvas-drop-new-lane");
   },
 
   removeAsset(assetId) {
+    const asset = get().project.mediaAssets.find((a) => a.id === assetId);
+    // Counted BEFORE the removal: the blast radius is the thing the card
+    // never told anyone about.
+    const usedBy = get().project.tracks.reduce(
+      (n, t) => n + t.clips.filter((c) => c.assetId === assetId).length,
+      0,
+    );
     get().execute({
       label: "Remove asset",
       apply(draft) {
@@ -602,8 +992,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         }
       },
     });
-    mediaLibrary.remove(assetId);
-    previewAudio.forgetAsset(assetId);
+    get().showToast(
+      usedBy > 0
+        ? `Removed ${asset?.name ?? "asset"} — ${usedBy} ${usedBy === 1 ? "clip" : "clips"} deleted`
+        : `Removed ${asset?.name ?? "asset"}`,
+      undoAction(get),
+    );
+    // NOT `mediaLibrary.remove(assetId)`: the asset is still one ⌘Z away, so
+    // its file and decode session have to outlive this call. The sweep frees
+    // it only once no reachable history state names it. → INV-RES-004
+    releaseUnreachableAssets();
   },
 
   // -------------------------------------------------------------------------
@@ -615,6 +1013,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (!selectedClipId) return;
     // H3: validate BEFORE executing — execute() clears the redo stack, so
     // the old execute-then-undo rollback destroyed redo history on failure.
+    if (trackOfClip(project, selectedClipId)?.locked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
     if (!canSplitAt(project, selectedClipId, playheadUs)) {
       get().showToast("Move the playhead inside the selected clip to split it.");
       return;
@@ -625,15 +1027,22 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         splitClipAt(draft, selectedClipId, playheadUs);
       },
     });
+    clipSplit();
   },
 
   deleteClipById(clipId) {
+    if (trackOfClip(get().project, clipId)?.locked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
     get().execute({
       label: "Delete clip",
       apply(draft) {
         opDeleteClip(draft, clipId);
       },
     });
+    clipDeleted(1);
+    get().showToast("Clip deleted", undoAction(get));
     if (get().selectedClipId === clipId) set({ selectedClipId: null });
     set({ selectedClipIds: get().selectedClipIds.filter((id) => id !== clipId) });
   },
@@ -641,19 +1050,63 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   deleteSelectedClips() {
     const ids = get().selectedClipIds;
     if (ids.length === 0) return;
-    const idSet = new Set(ids);
+    // Locked lanes are read-only: delete what's editable, keep the rest
+    // selected so the user can see what was skipped.
+    const { project } = get();
+    const deletable = ids.filter((id) => !trackOfClip(project, id)?.locked);
+    if (deletable.length === 0) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+    const idSet = new Set(deletable);
     get().execute({
-      label: ids.length > 1 ? `Delete ${ids.length} clips` : "Delete clip",
+      label: deletable.length > 1 ? `Delete ${deletable.length} clips` : "Delete clip",
       apply(draft) {
         for (const track of draft.tracks) {
           track.clips = track.clips.filter((c) => !idSet.has(c.id));
         }
       },
     });
-    set({ selectedClipIds: [], selectedClipId: null });
+    const skipped = ids.filter((id) => !idSet.has(id));
+    clipDeleted(deletable.length, skipped.length);
+    get().showToast(
+      deletable.length > 1 ? `${deletable.length} clips deleted` : "Clip deleted",
+      undoAction(get),
+    );
+    set(
+      skipped.length > 0
+        ? { selectedClipIds: skipped, selectedClipId: skipped[0] }
+        : { selectedClipIds: [], selectedClipId: null },
+    );
+  },
+
+  moveClips(clipIds, deltaUs) {
+    const { project } = get();
+    // Locked lanes are read-only on every path (INV-STORE-002). A selection
+    // that spans one moves the rest rather than refusing outright.
+    const movable = clipIds.filter((id) => !trackOfClip(project, id)?.locked);
+    if (movable.length === 0) return;
+    // Validate BEFORE executing — execute() clears the redo stack, so a move
+    // that resolves to nothing must never reach it. → INV-HIST-002
+    const delta = resolveGroupMoveUs(project, movable, deltaUs);
+    if (delta === 0) return;
+    const ids = new Set(movable);
+    get().execute({
+      label: movable.length > 1 ? `Move ${movable.length} clips` : "Move clip",
+      apply(draft) {
+        for (const track of draft.tracks) {
+          for (const clip of track.clips) {
+            // Caption words are clip-relative, so they ride along untouched.
+            // → INV-CAPTION-001
+            if (ids.has(clip.id)) clip.startUs += delta;
+          }
+        }
+      },
+    });
   },
 
   moveClip(clipId, newStartUs) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Move clip",
       apply(draft) {
@@ -663,6 +1116,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   trimClip(clipId, opts) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Trim clip",
       apply(draft) {
@@ -673,6 +1127,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   mergeSelectedCaptions(clipAId, clipBId) {
     if (!canMergeCaptions(get().project, clipAId, clipBId)) return;
+    captionsMerged();
     get().execute({
       label: "Merge captions",
       apply(draft) {
@@ -682,6 +1137,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   updateCaptionText(clipId, text) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Edit caption",
       coalesceKey: `caption-text:${clipId}`,
@@ -699,6 +1155,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   updateOverlay(clipId, patch) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Edit overlay",
       coalesceKey: `overlay:${clipId}`,
@@ -710,6 +1167,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   updateOverlayStyle(clipId, patch) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Style overlay",
       coalesceKey: `overlay-style:${clipId}`,
@@ -721,6 +1179,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   setClipGain(clipId, gain) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Adjust clip volume",
       apply(draft) {
@@ -733,6 +1192,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   updateClipTransform(clipId, patch) {
+    // Silent guard: the gizmo also refuses to engage on locked clips, so no
+    // toast is needed here — this is a backstop for direct API callers.
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Transform clip",
       // Coalesced: a drag produces dozens of micro-updates that must undo as
@@ -752,13 +1214,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   updateClipTransformsBatch(entries) {
     if (entries.length === 0) return;
+    // Locked lanes are excluded from group drags (the gizmo filters them out
+    // too); if nothing remains there is nothing to commit.
+    const { project } = get();
+    const editable = entries.filter(({ clipId }) => !trackOfClip(project, clipId)?.locked);
+    if (editable.length === 0) return;
     get().execute({
-      label: entries.length > 1 ? `Transform ${entries.length} clips` : "Transform clip",
+      label: editable.length > 1 ? `Transform ${editable.length} clips` : "Transform clip",
       // One coalesce key across the whole group: a multi-select drag must
       // undo as a single gesture, not one entry per clip.
       coalesceKey: "transform-group",
       apply(draft) {
-        for (const { clipId, patch } of entries) {
+        for (const { clipId, patch } of editable) {
           const found = findClip(draft, clipId);
           if (!found) continue;
           found.clip.transform = {
@@ -772,6 +1239,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   setClipFilterPreset(clipId, presetId, intensity) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
+    filterApplied(presetId === "none" ? null : presetId);
     get().execute({
       label: presetId === "none" ? "Remove filter" : "Apply filter",
       coalesceKey: `filter:${clipId}`,
@@ -792,6 +1261,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   setClipFilterIntensity(clipId, intensity) {
+    if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Adjust filter strength",
       coalesceKey: `filter-intensity:${clipId}`,
@@ -804,6 +1274,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   upsertTransition(trackId, afterClipId, patch) {
+    // `created` distinguishes transition_added from transition_updated.
+    const existing = get()
+      .project.tracks.find((tr) => tr.id === trackId)
+      ?.transitions?.find((tr) => tr.afterClipId === afterClipId);
+    transitionSet(patch.type ?? existing?.type, !existing);
     get().execute({
       label: "Set transition",
       coalesceKey: `transition:${trackId}:${afterClipId}`,
@@ -862,6 +1337,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         opRemoveTrack(draft, trackId);
       },
     });
+    get().showToast("Layer removed", undoAction(get));
     if (get().dropTargetTrackId === trackId) set({ dropTargetTrackId: null });
   },
 
@@ -870,6 +1346,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       label: direction > 0 ? "Raise layer" : "Lower layer",
       apply(draft) {
         opMoveTrackWithinGroup(draft, trackId, direction);
+      },
+    });
+  },
+
+  renameTrack(trackId, name) {
+    // Read-only pre-check: mutating the live project here would corrupt
+    // history (the "past" snapshot would already contain the rename).
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const track = get().project.tracks.find((t) => t.id === trackId);
+    if (!track || track.name === trimmed) return;
+    get().execute({
+      label: "Rename track",
+      apply(draft) {
+        opRenameTrack(draft, trackId, name);
       },
     });
   },
@@ -905,6 +1396,17 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   moveClipToTrack(clipId, targetTrackId, newStartUs) {
+    const { project } = get();
+    const sourceTrack = trackOfClip(project, clipId);
+    if (!sourceTrack) return;
+    const targetTrack = project.tracks.find((t) => t.id === targetTrackId);
+    if (!targetTrack) return;
+    // A locked lane is impermeable in BOTH directions: nothing moves out of
+    // it, and nothing lands in it.
+    if (sourceTrack.locked || targetTrack.locked) {
+      get().showToast("Unlock the track to move clips in or out of it.");
+      return;
+    }
     get().execute({
       label: "Move clip to track",
       apply(draft) {
@@ -915,6 +1417,49 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setDropTargetTrack(trackId) {
     if (get().dropTargetTrackId !== trackId) set({ dropTargetTrackId: trackId });
+  },
+
+  setGroupDragDelta(deltaUs) {
+    set({ groupDragDeltaUs: deltaUs });
+  },
+
+  setPhantomLane(lane) {
+    set({ phantomLane: lane });
+  },
+
+  setDraggingAsset(assetId) {
+    set({ draggingAssetId: assetId });
+  },
+
+  toggleTrackCollapsed(trackId) {
+    const ids = get().collapsedTrackIds;
+    set({
+      collapsedTrackIds: ids.includes(trackId)
+        ? ids.filter((id) => id !== trackId)
+        : [...ids, trackId],
+    });
+  },
+
+  moveClipToNewTrack(clipId, startUs) {
+    const { project } = get();
+    const source = findClip(project, clipId);
+    if (!source) return;
+    if (source.track.locked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+    // Only media lanes stack; a caption or CTA lane has one meaning each.
+    const trackType = source.track.type === "audio" ? "audio" : "video";
+    if (source.track.type !== "video" && source.track.type !== "audio") return;
+    get().execute({
+      label: "Move clip to new layer",
+      apply(draft) {
+        const found = findClip(draft, clipId);
+        if (!found) return;
+        const target = opAddTrack(draft, trackType);
+        opMoveClipToTrack(draft, clipId, target.id, Math.max(0, Math.round(startUs)));
+      },
+    });
   },
 
   setTimelineDragPreview(preview) {
@@ -984,13 +1529,30 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   pasteClips() {
-    const { clipboard, playheadUs } = get();
+    const { clipboard, playheadUs, project } = get();
     if (!clipboard) return;
+    // Clips copied from lanes that are (now) locked cannot paste back into
+    // them — paste targets the source lane first, so a locked source means a
+    // locked destination. Skip those clips; paste what remains.
+    const lockedSourceIds = new Set(
+      project.tracks.filter((t) => t.locked).map((t) => t.id),
+    );
+    const editableClips = clipboard.clips.filter(
+      (c) => !lockedSourceIds.has(c.sourceTrackId),
+    );
+    if (editableClips.length === 0) {
+      get().showToast("Unlock the track to paste into it.");
+      return;
+    }
+    const effective =
+      editableClips.length === clipboard.clips.length
+        ? clipboard
+        : { ...clipboard, clips: editableClips };
     let pasted: string[] = [];
     get().execute({
-      label: clipboard.clips.length > 1 ? `Paste ${clipboard.clips.length} clips` : "Paste clip",
+      label: effective.clips.length > 1 ? `Paste ${effective.clips.length} clips` : "Paste clip",
       apply(draft) {
-        pasted = opPasteClips(draft, clipboard, playheadUs);
+        pasted = opPasteClips(draft, effective, playheadUs);
       },
     });
     // Selecting the result is what makes paste-then-nudge work without a
@@ -1003,7 +1565,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   duplicateSelectedClips() {
     const { project, selectedClipIds } = get();
     if (selectedClipIds.length === 0) return;
-    const snapshot = copyClips(project, selectedClipIds);
+    // Locked lanes are read-only: duplicate what's editable, skip the rest.
+    const duplicable = selectedClipIds.filter(
+      (id) => !trackOfClip(project, id)?.locked,
+    );
+    if (duplicable.length === 0) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+    const snapshot = copyClips(project, duplicable);
     if (!snapshot) return;
     // A duplicate lands immediately after the original rather than at the
     // playhead — that is what makes it a duplicate and not a paste.
@@ -1012,12 +1582,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     );
     const earliest = Math.min(
       ...project.tracks.flatMap((t) =>
-        t.clips.filter((c) => selectedClipIds.includes(c.id)).map((c) => c.startUs),
+        t.clips.filter((c) => duplicable.includes(c.id)).map((c) => c.startUs),
       ),
     );
     let pasted: string[] = [];
     get().execute({
-      label: selectedClipIds.length > 1 ? `Duplicate ${selectedClipIds.length} clips` : "Duplicate clip",
+      label: duplicable.length > 1 ? `Duplicate ${duplicable.length} clips` : "Duplicate clip",
       apply(draft) {
         pasted = opPasteClips(draft, snapshot, earliest + anchorUs);
       },
@@ -1031,15 +1601,22 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const { selectedClipIds, playheadUs, project } = get();
     if (selectedClipIds.length === 0) return;
     // Validate before executing — execute() clears the redo stack, so an
-    // op that trims nothing must not reach it.
+    // op that trims nothing must not reach it. Locked lanes never trim.
+    const lockedSelected = selectedClipIds.some(
+      (id) => trackOfClip(project, id)?.locked,
+    );
     const actionable = selectedClipIds.filter((id) => {
       const found = findClip(project, id);
-      if (!found) return false;
+      if (!found || found.track.locked) return false;
       const offset = playheadUs - found.clip.startUs;
       return offset > 0 && offset < found.clip.durationUs;
     });
     if (actionable.length === 0) {
-      get().showToast("Move the playhead inside the selected clip first.");
+      get().showToast(
+        lockedSelected
+          ? "Unlock the track to edit its clips."
+          : "Move the playhead inside the selected clip first.",
+      );
       return;
     }
     get().execute({
@@ -1120,7 +1697,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           }
         },
       });
-      get().setActivePanel("captions");
+      // Surface the result where the transcript now lives: the right-hand
+      // inspector, on the captions tool, with nothing selected so the
+      // transcript is what the user actually sees.
+      get().setSelectedClip(null);
+      get().setInspectorTool("captions");
+      set({ inspectorOpen: true });
     } catch (err) {
       console.error("[captions] generation failed", err);
       get().showToast("Caption generation failed. Please try again.");
@@ -1155,6 +1737,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   addHook(text) {
+    textAdded("hook");
     get().execute({
       label: "Add hook",
       apply(draft) {
@@ -1170,6 +1753,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   addCta(text) {
+    textAdded("cta");
     get().execute({
       label: "Add CTA",
       apply(draft) {

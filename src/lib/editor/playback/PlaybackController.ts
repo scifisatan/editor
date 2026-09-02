@@ -2,7 +2,12 @@
  * PlaybackController — drives preview playback with requestAnimationFrame.
  * The Zustand store is the single source of truth for playhead position;
  * this controller only advances time and requests frame rendering.
+ *
+ * Scrub and playback gestures are also the sampling boundaries for
+ * performance telemetry: frame times are aggregated locally and emitted as
+ * ONE summary event per gesture (never per frame).
  */
+import { playbackEnded, playbackStarted, scrubEnded, scrubStarted } from "../../telemetry";
 
 
 export interface PlaybackHost {
@@ -52,6 +57,9 @@ export class PlaybackController {
    * so dragging never fights the rAF loop for the playhead position.
    */
   beginScrub(): void {
+    // Frame-time sampling starts here; scrubEnded() flushes ONE aggregated
+    // stats event when the gesture ends. No-op without a telemetry sink.
+    scrubStarted();
     if (this.playing) {
       this.scrubResume = true;
       // Internal stop — public pause() would cancel the resume flag below.
@@ -61,6 +69,7 @@ export class PlaybackController {
 
   /** Ends a scrub gesture; resumes playback if beginScrub() paused it. */
   endScrub(): void {
+    scrubEnded();
     if (this.scrubResume && !this.playing) {
       this.scrubResume = false;
       this.play();
@@ -77,6 +86,7 @@ export class PlaybackController {
     }
     this.playing = true;
     this.lastTimestampMs = performance.now();
+    playbackStarted();
     // C2: anchor the playhead to the AudioContext hardware clock when one is
     // available, so preview timing matches the audible audio and the export.
     this.anchorPlayheadUs = this.host.getPlayheadUs();
@@ -130,6 +140,7 @@ export class PlaybackController {
   }
 
   private stop(): void {
+    if (this.playing) playbackEnded();
     this.playing = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
