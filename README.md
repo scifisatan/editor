@@ -6,6 +6,12 @@ and encoded entirely with the **WebCodecs API** and muxed with
 [mediabunny](https://github.com/Vanilagy/mediabunny) — no FFmpeg in the
 rendering path.
 
+> **Working on this codebase?** Start at [AGENTS.md](AGENTS.md) — the router
+> for contributors and agents. The rules that must not be broken live in
+> [docs/invariants.md](docs/invariants.md); the system model lives in
+> [docs/architecture.md](docs/architecture.md). This README is the product and
+> configuration overview and deliberately does not restate them.
+
 ## Features
 
 - **Import** — drag & drop or file picker (MP4 / WebM), multi-file support,
@@ -62,16 +68,12 @@ src/
     └── stores/editorStore.ts     # Zustand store (project state + transient UI)
 ```
 
-Key invariants:
-
-- **One renderer.** Preview and export both call `renderProject()`; exported
-  video is pixel-identical to what you see.
-- **Integer microseconds** are the authoritative timeline unit; conversion to
-  seconds happens only at the mediabunny boundary.
-- **No media processing on the React thread.** Decoding runs through
-  mediabunny sinks (WebCodecs underneath); export runs fully in a worker.
-- **Explicit resource release.** `VideoSample.close()`, ImageBitmap LRU cache
-  eviction, decoder iterator teardown, worker termination.
+The load-bearing rules — one renderer for preview and export, integer
+microseconds as the only timeline unit, no media processing on the React
+thread, explicit resource release — are stated once, with their failure
+symptoms and enforcing tests, in **[docs/invariants.md](docs/invariants.md)**
+(`INV-RENDER-001`, `INV-TIME-001`, `INV-EXPORT-003`, `INV-RES-003`). They are
+not repeated here: three copies of a rule drift, and once did.
 
 ## Persistence
 
@@ -112,8 +114,12 @@ current feature relies on it.
 
 ```bash
 npm install
-npm run dev     # http://localhost:5173/editor
+npm run dev     # http://localhost:5173/
 ```
+
+The app is a single page with no router — `<Editor/>` mounts at the root.
+(`/editor` also resolves in dev via Vite's SPA history fallback, but it is not
+a route; see `PLAN-P0-1`.)
 
 ## Performance profiling
 
