@@ -80,8 +80,8 @@ shipping eight changes that can only be eyeballed.
 | 19 | Selection ring was 1.5px in the track's own hue | **done** | browser ✅ |
 | 24 | Trim handles were hover-only and a fixed 10px; on a short clip they covered it | **done** | browser ✅ |
 | 09 | Library→timeline drags showed no landing preview | **done** | browser ◐ |
-| 05 | Mobile cannot move a clip at all — no drag, no lane change | todo | browser |
-| 13 | Scrubbing into undecoded media paints the background — black reads as broken, not loading | todo | browser |
+| 05 | Mobile could not move a clip at all — long-press to lift now | **done** | browser ◐ |
+| 13 | Scrubbing into undecoded media painted black; the last good frame is held | **done** | browser ◐ |
 
 Finding 21 moved into Move 2 — the phantom lane resolved it as a side effect.
 
@@ -125,15 +125,45 @@ lane per file.
 
 ---
 
-## Remaining
+## Move 4 · the remainder — DONE
 
 | # | Issue | Status | Verified by |
 |---|---|---|---|
-| 14 | No import progress for large or many files; the Import button doesn't even go busy | todo | unit (state) · browser (UI) |
-| 20 | Empty-lane drag doesn't scrub — one seek, then nothing, and no `beginScrub` lifecycle | todo | browser |
-| 23 | Fixed track heights, no lane collapse — six lanes don't fit on a 13" screen | todo | browser |
+| 23 | Fixed track heights, no lane collapse | **done** | browser ✅ |
+| 14 | No import progress; the Import button didn't even go busy | **done** | unit ✅ |
+| 20 | Empty-lane drag didn't scrub | **done** | browser ◐ |
 
-Plus the six in Move 3 · needs the browser tier, above.
+**All 24 findings are resolved.** 287 tests (was 233); 6 new invariants
+(`INV-VIEW-001`, `INV-STORE-004`, `INV-STORE-005`, `INV-HIST-005`,
+`INV-PERSIST-001`, `INV-RES-004`) plus `INV-RENDER-006` registered unenforced.
+
+### What is genuinely still unverified
+
+`browser ◐` means the logic was proven but not the whole gesture end to end:
+
+- **20** — the handler seeks and installs its move/up listeners when invoked
+  directly, but synthesized `PointerEvent`s do not reach React's delegated
+  listener on the lane row (they do reach the clip rows and `dragover`), and
+  real `computer`-tool clicks did not register either — a ruler click, in code
+  I never touched, was equally inert. That is the harness, not the app, but it
+  means click-drag-to-scrub has not been watched working.
+- **05, 13** — no touch device and no way to starve the decoder on demand.
+- **09** — handler and rendering proven separately, never joined by a real drag.
+
+**Worth doing before trusting these five:** `PLAN-P0-2`. A real assertion-
+carrying e2e would close exactly the gap that defeated me here.
+
+### Harness notes for the next agent
+
+- The port is fixed (`PLAN-P0-1`), so `preview_start` works.
+- In dev, `await import('/src/lib/stores/editorStore.ts')` gives the live
+  store — most of `PLAN-P0-4` step 1 for free, no shim needed.
+- **After any edit, hard-reload before testing.** Vite HMR re-creates the store
+  module, so a handle taken earlier writes to a different instance than the
+  components read. This cost hours; the symptom is writes that silently vanish.
+- Set the viewport (`resize_window` with explicit width/height) *before*
+  loading, or the app renders its mobile shell and no `[data-track-id]` rows
+  exist.
 
 ---
 
