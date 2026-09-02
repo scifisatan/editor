@@ -193,6 +193,22 @@ export default function TimelineTrackRow({
       return row ? (row as HTMLElement).dataset.trackId! : null;
     };
 
+    /**
+     * True while the pointer is over the new-lane zone below the last row.
+     * Dragging a clip there used to do nothing at all: `trackAtPoint` only
+     * finds real `[data-track-id]` rows, and the zone is not one, so the only
+     * way to get a clip onto a new layer was to delete it and re-drag the
+     * asset from the library.
+     */
+    const overNewLaneZone = (ev: PointerEvent): boolean =>
+      !!document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest("[data-new-lane-zone]");
+
+    /** Media lanes stack; a caption or CTA lane means one specific thing. */
+    const canMakeNewLane = track.type === "video" || track.type === "audio";
+    let headingForNewLane = false;
+
     const onMove = (ev: PointerEvent) => {
       if (!active) {
         // Both axes count: a cross-lane move is mostly vertical travel, and
@@ -238,6 +254,32 @@ export default function TimelineTrackRow({
           nextStart = result.us;
           snappedAtUs = result.point?.us ?? null;
         }
+        // The new-lane zone wins over lane hover: it sits below every row, so
+        // a pointer inside it is unambiguous.
+        headingForNewLane = canMakeNewLane && !groupIds && overNewLaneZone(ev);
+        if (headingForNewLane) {
+          const st = useEditorStore.getState();
+          if (st.dropTargetTrackId !== null) st.setDropTargetTrack(null);
+          st.setTimelineDragPreview(null);
+          st.setPhantomLane({
+            trackType: track.type === "audio" ? "audio" : "video",
+            startUs: nextStart,
+            durationUs: nextDur,
+            label: dragLabel,
+          });
+          cur.hoverTrackId = null;
+          const updated: DragState = {
+            ...cur,
+            previewStartUs: nextStart,
+            previewDurationUs: nextDur,
+          };
+          dragRef.current = updated;
+          setDrag(updated);
+          useEditorStore.getState().setActiveSnap(snappedAtUs);
+          return;
+        }
+        useEditorStore.getState().setPhantomLane(null);
+
         // Cross-lane: highlight compatible rows while hovering them.
         const hoverId = trackAtPoint(ev);
         const hoverTrack = hoverId
@@ -315,6 +357,7 @@ export default function TimelineTrackRow({
       store.setTimelineDragPreview(null);
       store.setActiveSnap(null);
       store.setGroupDragDelta(null);
+      store.setPhantomLane(null);
       // Never armed: this was a click, not an aborted drag. It commits
       // nothing and is deliberately NOT reported as a drag gesture — every
       // selection would otherwise show up in the drag telemetry.
@@ -333,6 +376,9 @@ export default function TimelineTrackRow({
       });
       if (cur.mode === "move" && groupIds) {
         if (groupDelta !== 0) store.moveClips(groupIds, groupDelta);
+      } else if (cur.mode === "move" && headingForNewLane) {
+        // The lane is created HERE, on release -- never during the drag.
+        store.moveClipToNewTrack(cur.clipId, cur.previewStartUs);
       } else if (cur.mode === "move") {
         if (cur.hoverTrackId) {
           // Cross-lane drop — retiming rides along in the same command.
@@ -398,9 +444,29 @@ export default function TimelineTrackRow({
         if (track.type === "video" && !track.locked && e.dataTransfer.types.includes("text/x-asset-id")) {
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
+          // Landing ON a clip means "overlay this", and the store has always
+          // rerouted it to a new lane. That decision is right and used to be
+          // invisible until after release: the phantom lane says so first.
+          const rect = e.currentTarget.getBoundingClientRect();
+          const us = Math.max(0, (e.clientX - rect.left) / pxPerUs);
+          const landsOnClip = track.clips.some(
+            (c) => us > c.startUs && us < c.startUs + c.durationUs,
+          );
+          useEditorStore.getState().setPhantomLane(
+            landsOnClip
+              ? {
+                  trackType: "video",
+                  startUs: us,
+                  durationUs: 3_000_000,
+                  label: "New clip",
+                }
+              : null,
+          );
         }
       }}
+      onDragLeave={() => useEditorStore.getState().setPhantomLane(null)}
       onDrop={(e) => {
+        useEditorStore.getState().setPhantomLane(null);
         const assetId = e.dataTransfer.getData("text/x-asset-id");
         if (!assetId || track.type !== "video" || track.locked) return;
         e.preventDefault();

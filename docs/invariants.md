@@ -293,6 +293,22 @@ somewhere else, that copy is a bug: replace it with the ID.
   reach the same clips by other routes.
 - **Symptom:** A "locked" lane that a user can still edit via the inspector.
 
+### INV-STORE-005 — A layer is never created without something to put on it
+- **Tier:** unit · **Owner:** `editorStore.moveClipToNewTrack`,
+  `dropAssetToNewTrack`, `Timeline.tsx` (`PhantomLaneRow`, `visibleTracks`)
+- **Enforced by:** `tests/unit/editorStore.test.ts`
+- **Statement:** Every route that adds a lane adds it *with* its clip, in one
+  `execute()`, so the lane and its contents undo together. A drag that would
+  create a lane previews it as a **phantom row** — drawn, never in the project,
+  real only if the drop is finalised. Only `video` and `audio` lanes stack.
+- **Symptom:** `addTimelineTrack` created an empty track and `visibleTracks`
+  hid it, so the "Add video layer" context-menu item produced no perceptible
+  change whatsoever while silently growing the undo stack. Both commands are
+  gone; do not reintroduce a bare lane-creation action.
+- **Companion rule:** a lane stays visible while any reachable history state
+  shows it holding a clip. The old rule hid a lane the moment its last clip
+  left, which shifted every row below it mid-gesture.
+
 ### INV-STORE-004 — A multi-clip drag is a rigid translation
 - **Tier:** unit · **Owner:** `TimelineOperations.resolveGroupMoveUs`,
   `editorStore.moveClips`, `TimelineTrackRow` (`groupIds`)

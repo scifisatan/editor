@@ -158,6 +158,106 @@ describe("undo/redo history", () => {
   });
 });
 
+describe("moveClipToNewTrack — the phantom lane's commit (INV-STORE-005)", () => {
+  function laneWithTwoClips() {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          clips: [
+            { id: "a", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+            { id: "b", startUs: 1e6, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" },
+          ],
+        },
+      ],
+    });
+  }
+
+  const trackOf = (clipId: string) =>
+    currentProject().tracks.find((t) => t.clips.some((c) => c.id === clipId))!;
+
+  it("creates the lane and moves the clip in ONE undoable command", () => {
+    laneWithTwoClips();
+    const before = currentProject().tracks.length;
+
+    useEditorStore.getState().moveClipToNewTrack("b", 4e6);
+
+    expect(currentProject().tracks).toHaveLength(before + 1);
+    expect(trackOf("b").id).not.toBe("trk-video");
+    expect(trackOf("b").type).toBe("video");
+    expect(trackOf("b").clips.find((c) => c.id === "b")!.startUs).toBe(4e6);
+    // The lane and the move undo together — a drop is one action to the user.
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks).toHaveLength(before);
+    expect(trackOf("b").id).toBe("trk-video");
+  });
+
+  it("keeps an audio clip on an audio lane", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-audio",
+          type: "audio",
+          name: "Audio",
+          clips: [{ id: "m", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClipToNewTrack("m", 2e6);
+    expect(trackOf("m").type).toBe("audio");
+  });
+
+  it("refuses a clip on a locked lane", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-video",
+          type: "video",
+          name: "Video",
+          locked: true,
+          clips: [{ id: "a", startUs: 0, durationUs: 1e6, sourceStartUs: 0, sourceDurationUs: 1e6, assetId: "asset-1" }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClipToNewTrack("a", 3e6);
+
+    expect(currentProject().tracks).toHaveLength(1);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+
+  it("does not stack lanes for a caption clip — only media lanes stack", () => {
+    const base = useEditorStore.getState().project;
+    useEditorStore.getState().replaceProject({
+      ...base,
+      tracks: [
+        {
+          id: "trk-caption",
+          type: "caption",
+          name: "Captions",
+          clips: [{ id: "c", startUs: 0, durationUs: 1e6, caption: { text: "hi", words: [] } }],
+        },
+      ],
+    });
+
+    useEditorStore.getState().moveClipToNewTrack("c", 2e6);
+
+    expect(currentProject().tracks).toHaveLength(1);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+});
+
 describe("group move (INV-STORE-004)", () => {
   /** Two clips on the base video lane, with a gap and then a blocker. */
   function laneWithGroup() {

@@ -27,7 +27,6 @@ import {
   ContextMenu,
   ContextMenuItem,
   ContextMenuPopup,
-  ContextMenuSeparator,
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
@@ -37,14 +36,12 @@ import {
   IconCaptions,
   IconEye,
   IconEyeOff,
-  IconFilm,
   IconKeyboard,
   IconCopy,
   IconLock,
   IconLockOpen,
   IconMagnet,
   IconMinus,
-  IconMusic,
   IconPlus,
   IconScissors,
   IconTrash,
@@ -144,13 +141,39 @@ export default function Timeline({ height }: { height: number }) {
     [project.tracks],
   );
 
-  // Phase 0.2 — empty lanes don't render. Tracks exist in the model (the
-  // compositor, caption generation and the Hook/CTA tools still target them),
-  // but a fresh project shows rows only for lanes that actually hold clips,
-  // and lanes appear/disappear as clips are placed and deleted.
+  /**
+   * Lane visibility. The rule that earns its keep is "never show a lane that
+   * has NEVER held a clip" — that is what keeps a fresh project from opening
+   * as a wall of empty rows. The rule this replaces was "hide a lane the
+   * moment its last clip leaves", which is a different rule and cost more than
+   * it saved: emptying a lane removed a row and shifted every lane below it up
+   * by its height, mid-gesture, under the cursor. Which lane a clip lives on
+   * is the primary spatial fact in a timeline; a lane list that reorders
+   * itself as a side effect of editing undermines that continuously.
+   */
+  const past = useEditorStore((s) => s.past);
+  const future = useEditorStore((s) => s.future);
+
+  /**
+   * "Has held a clip" is read off reachable history rather than tracked in
+   * state — it is derivable, so deriving it avoids a setState-in-effect and,
+   * more usefully, gives the rule an exact meaning: a lane stays visible for
+   * as long as undo can still reach a state in which it held something. It
+   * therefore self-cleans once that history falls off the 50-entry stack.
+   */
+  const everUsed = useMemo(() => {
+    const ids = new Set<string>();
+    for (const snapshot of [...past, project, ...future]) {
+      for (const track of snapshot.tracks) {
+        if (track.clips.length > 0) ids.add(track.id);
+      }
+    }
+    return ids;
+  }, [past, project, future]);
+
   const visibleTracks = useMemo(
-    () => orderedTracks.filter((t) => t.clips.length > 0),
-    [orderedTracks],
+    () => orderedTracks.filter((t) => t.clips.length > 0 || everUsed.has(t.id)),
+    [orderedTracks, everUsed],
   );
 
   // Contextual toolbar (Phase 1.4): the leading action block derives from
@@ -486,6 +509,11 @@ export default function Timeline({ height }: { height: number }) {
             </div>
           ))}
 
+          {/* The lane-to-be. Drawn like a real row so the drop's OUTCOME is
+              visible before release — it is never in the project, and becomes
+              real only if the drop is finalised. */}
+          <PhantomLaneRow pxPerUs={pxPerUs} widthUs={viewDurationUs} />
+
           {/* Phase 0.1 — drop-zone detection. Empty canvas space below the
               content is a target in its own right: dropping here creates a
               new content-typed lane (B-roll / Overlay / Music…) instead of
@@ -619,23 +647,11 @@ export default function Timeline({ height }: { height: number }) {
             })
           ) : (
             <>
-              {/* Background: lane creation moved here from the toolbar's
-                  "+ Add track" menu — it's a location action, not a mode. */}
-              <ContextMenuItem
-                onClick={() => useEditorStore.getState().addTimelineTrack("video")}
-              >
-                <IconFilm size={14} />
-                Add video layer
-                <span className="ml-auto text-2xs text-ink-faint">stacks for PiP</span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                onClick={() => useEditorStore.getState().addTimelineTrack("audio")}
-              >
-                <IconMusic size={14} />
-                Add audio lane
-                <span className="ml-auto text-2xs text-ink-faint">music · VO</span>
-              </ContextMenuItem>
-              <ContextMenuSeparator />
+              {/* No "Add layer" command any more: it created a track that
+                  `visibleTracks` immediately hid, so the menu item produced no
+                  perceptible change at all. Layers are made by dragging media
+                  or a clip below the last lane, which creates the lane AND
+                  fills it in one gesture — see the phantom lane. */}
               <ContextMenuItem onClick={() => useEditorStore.getState().pasteClips()}>
                 <IconCopy size={14} />
                 Paste at playhead
@@ -646,6 +662,67 @@ export default function Timeline({ height }: { height: number }) {
         </ContextMenuPopup>
       </ContextMenu>
     </section>
+  );
+}
+
+/**
+ * The lane that does not exist yet.
+ *
+ * Every route that would create a layer now previews it here first: dragging a
+ * clip below the last lane, dragging an asset from the library onto empty
+ * canvas, and dropping an asset ON TOP of an existing clip (which means
+ * "overlay this" and has always silently produced a new lane — the decision
+ * was correct, but it was invisible until after release).
+ */
+function PhantomLaneRow({
+  pxPerUs,
+  widthUs,
+}: {
+  pxPerUs: number;
+  widthUs: number;
+}) {
+  const phantom = useEditorStore((s) => s.phantomLane);
+  if (!phantom) return null;
+  const theme = TRACK_THEME[phantom.trackType];
+  const height = TRACK_HEIGHTS[phantom.trackType];
+
+  return (
+    <div className="flex" aria-hidden>
+      <div
+        className="sticky left-0 z-20 flex shrink-0 items-center gap-1.5 border-r border-b border-dashed border-primary/50 bg-surface-1 pl-2 pr-1.5"
+        style={{ height, width: GUTTER_WIDTH }}
+      >
+        <span style={{ color: theme.color }} className="shrink-0 opacity-70">
+          {theme.icon}
+        </span>
+        <span className="truncate text-[11px] font-medium text-primary">
+          New layer
+        </span>
+      </div>
+      <div
+        className="relative border-b border-dashed border-primary/50 bg-primary/5"
+        style={{ height, width: widthUs * pxPerUs }}
+      >
+        <div
+          className="absolute top-[3px] bottom-[3px] overflow-hidden rounded-[5px] border border-dashed"
+          style={{
+            left: phantom.startUs * pxPerUs,
+            width: Math.max(6, phantom.durationUs * pxPerUs),
+            background: theme.fill,
+            borderColor: theme.color,
+            opacity: 0.6,
+          }}
+        >
+          <span
+            className="absolute inset-x-0 top-0 h-[2px]"
+            style={{ background: theme.color }}
+          />
+          <span className="absolute inset-x-1.5 bottom-[3px] truncate text-[10px] font-medium leading-tight text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
+            {phantom.label}
+          </span>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -679,15 +756,34 @@ function NewLaneDropZone({
           hover && "bg-primary/8 ring-1 ring-inset ring-primary",
         )}
         data-testid="new-lane-dropzone"
+        // Marks the zone for `elementFromPoint` during a POINTER drag of an
+        // existing clip, which cannot see HTML5 drag events at all.
+        data-new-lane-zone=""
         onDragOver={(e) => {
           if (!e.dataTransfer.types.includes("text/x-asset-id")) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           setHover(true);
+          // The asset id is readable during dragover in Chrome but not in
+          // every engine, so the phantom shows the lane and a neutral label
+          // rather than guessing at the asset's name and duration.
+          useEditorStore.getState().setPhantomLane({
+            trackType: "video",
+            startUs: Math.max(
+              0,
+              (e.clientX - e.currentTarget.getBoundingClientRect().left) / pxPerUs,
+            ),
+            durationUs: 3_000_000,
+            label: "New clip",
+          });
         }}
-        onDragLeave={() => setHover(false)}
+        onDragLeave={() => {
+          setHover(false);
+          useEditorStore.getState().setPhantomLane(null);
+        }}
         onDrop={(e) => {
           setHover(false);
+          useEditorStore.getState().setPhantomLane(null);
           const assetId = e.dataTransfer.getData("text/x-asset-id");
           if (!assetId) return;
           e.preventDefault();
@@ -702,7 +798,7 @@ function NewLaneDropZone({
           </span>
         ) : hover ? (
           <span className="pointer-events-none text-xs font-medium text-primary">
-            Drop to create a new lane
+            Release to add the layer above
           </span>
         ) : null}
       </div>

@@ -96,6 +96,18 @@ export type InspectorTool = "captions" | "hooks" | "cta";
 /** How vertical space is split between preview and timeline. */
 export type LayoutMode = "flexible" | "preview" | "timeline";
 
+/**
+ * A lane that does not exist yet, shown while a drag is heading somewhere that
+ * would create one. It is drawn, it is never in the project, and it becomes
+ * real only if the drop is finalised.
+ */
+export interface PhantomLane {
+  trackType: "video" | "audio";
+  startUs: number;
+  durationUs: number;
+  label: string;
+}
+
 /** A non-persistent visual stand-in for a clip being dragged across tracks. */
 export interface TimelineDragPreview {
   clipId: string;
@@ -142,6 +154,8 @@ export interface EditorUIState {
   /** Offset every SELECTED clip is currently being dragged by, while a
    *  multi-clip drag is in flight. Transient — null at rest. */
   groupDragDeltaUs: number | null;
+  /** Lane-to-be, rendered while a drag would land on a new layer. Transient. */
+  phantomLane: PhantomLane | null;
   /** Whether clip drags latch onto neighbouring edges and the playhead. */
   snapEnabled: boolean;
   /** Timeline position of the snap currently holding a drag, for the
@@ -269,6 +283,9 @@ export interface EditorStore extends EditorUIState {
   moveClipToTrack(clipId: string, targetTrackId: string, newStartUs?: number): void;
   setDropTargetTrack(trackId: string | null): void;
   setTimelineDragPreview(preview: TimelineDragPreview | null): void;
+  setPhantomLane(lane: PhantomLane | null): void;
+  /** Moves an existing clip onto a NEW lane of its own kind, as one command. */
+  moveClipToNewTrack(clipId: string, startUs: number): void;
   toggleSnapping(): void;
   setActiveSnap(us: number | null): void;
   toggleLoop(): void;
@@ -412,6 +429,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   dropTargetTrackId: null,
   timelineDragPreview: null,
   groupDragDeltaUs: null,
+  phantomLane: null,
    snapEnabled: true,
    activeSnapUs: null,
    clipboard: null,
@@ -1222,6 +1240,32 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setGroupDragDelta(deltaUs) {
     set({ groupDragDeltaUs: deltaUs });
+  },
+
+  setPhantomLane(lane) {
+    set({ phantomLane: lane });
+  },
+
+  moveClipToNewTrack(clipId, startUs) {
+    const { project } = get();
+    const source = findClip(project, clipId);
+    if (!source) return;
+    if (source.track.locked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+    // Only media lanes stack; a caption or CTA lane has one meaning each.
+    const trackType = source.track.type === "audio" ? "audio" : "video";
+    if (source.track.type !== "video" && source.track.type !== "audio") return;
+    get().execute({
+      label: "Move clip to new layer",
+      apply(draft) {
+        const found = findClip(draft, clipId);
+        if (!found) return;
+        const target = opAddTrack(draft, trackType);
+        opMoveClipToTrack(draft, clipId, target.id, Math.max(0, Math.round(startUs)));
+      },
+    });
   },
 
   setTimelineDragPreview(preview) {
