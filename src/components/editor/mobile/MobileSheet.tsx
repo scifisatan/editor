@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { cx, IconButton } from "@/components/ui";
 import { IconClose } from "@/components/icons";
 
@@ -24,16 +24,48 @@ const VELOCITY_THRESHOLD = 0.4; // px/ms
 
 export default function MobileSheet({
   open,
+  desktop = false,
   onClose,
   title,
   children,
 }: {
   open: boolean;
+  desktop?: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
 }) {
   const sheetRef = useRef<HTMLElement>(null);
+  // The sheet owns keyboard focus while open; hidden workspaces remain inert.
+  useEffect(() => {
+    if (!open || desktop) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const sheet = sheetRef.current;
+    sheet?.querySelector<HTMLButtonElement>("button")?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+      if (event.key !== "Tab" || !sheet) return;
+      const controls = [...sheet.querySelectorAll<HTMLElement>('button, input, textarea, select, summary, a[href], [tabindex="0"]')]
+        .filter((element) => !element.closest("[hidden], [inert]") && !element.hasAttribute("disabled") && element.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    sheet?.addEventListener("keydown", onKey);
+    return () => {
+      sheet?.removeEventListener("keydown", onKey);
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [open, desktop, onClose]);
   const dragState = useRef<{
     startY: number;
     startTime: number;
@@ -95,12 +127,13 @@ export default function MobileSheet({
 
   return (
     <div
-      className={cx("fixed inset-0 z-40", !open && "pointer-events-none")}
+      className={cx(desktop ? "relative h-full min-h-0 shrink-0 overflow-hidden border-r border-line-subtle bg-surface-1" : "fixed inset-0 z-40", desktop && (open ? "w-[300px]" : "w-0 border-r-0"), !open && "pointer-events-none")}
       aria-hidden={!open}
       inert={!open}
     >
       {/* Backdrop. Fades under the sheet; tap-through to close. */}
       <div
+        hidden={desktop}
         onClick={onClose}
         className={cx(
           "absolute inset-0 bg-black/60 backdrop-blur-[2px]",
@@ -111,19 +144,20 @@ export default function MobileSheet({
 
       <section
         ref={sheetRef}
-        role="dialog"
-        aria-modal="true"
+        role={desktop ? "region" : "dialog"}
+        aria-modal={desktop ? undefined : true}
         aria-label={title}
         className={cx(
-          "absolute inset-x-0 bottom-0 flex max-h-[76dvh] flex-col",
-          "rounded-t-2xl border-t border-line bg-surface-1 shadow-e3 edge-light",
+          desktop ? "flex h-full w-[300px] flex-col" : "absolute inset-x-0 bottom-0 flex h-[62dvh] max-h-[76dvh] flex-col",
+          !desktop && "rounded-t-2xl border-t border-line bg-surface-1 shadow-e3 edge-light",
           "transition-transform duration-(--dur-3) ease-out",
-          open ? "translate-y-0" : "translate-y-full",
+          desktop || open ? "translate-y-0" : "translate-y-full",
         )}
       >
         {/* Grip — drag handle for dismiss gesture. */}
         <div
-          className="flex cursor-grab items-center justify-center py-2 active:cursor-grabbing"
+          hidden={desktop}
+          className={cx(desktop && "!hidden", "flex cursor-grab items-center justify-center py-2 active:cursor-grabbing")}
           style={{ touchAction: "none" }}
           onPointerDown={onGripPointerDown}
           onPointerMove={onGripPointerMove}
@@ -136,7 +170,7 @@ export default function MobileSheet({
           />
         </div>
 
-        <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 pb-2.5 pl-4">
+        <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 py-2.5 pl-4">
           <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.01em] text-ink">
             {title}
           </h2>
@@ -148,7 +182,7 @@ export default function MobileSheet({
           />
         </header>
 
-        <div className="pb-safe min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5">
+        <div className="pb-safe min-h-0 flex-1 overflow-hidden">
           {children}
         </div>
       </section>

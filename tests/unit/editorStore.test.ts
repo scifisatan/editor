@@ -1147,3 +1147,53 @@ describe("clip transform (overlay resize/reposition)", () => {
     expect(currentProject().tracks.find((t) => t.type === "video")!.clips[0].transform).toBeUndefined();
   });
 });
+
+describe("working panel navigation — INV-UI-001", () => {
+  it("switching or collapsing tools preserves selection, playhead and redo history", () => {
+    const store = useEditorStore.getState();
+    store.addHook("Keep this edit");
+    store.undo();
+    store.setSelectedClip("v1");
+    store._setPlayhead(1_250_000);
+    const before = useEditorStore.getState();
+    const project = before.project;
+    const past = before.past;
+    const future = before.future;
+    for (const tool of ["media", "text", "captions", "overlays", "music"] as const) {
+      store.setActiveTool(tool);
+      store.toggleWorkspace();
+      store.toggleWorkspace();
+      const after = useEditorStore.getState();
+      expect(after.activeTool).toBe(tool);
+      expect(after.selectedClipId).toBe("v1");
+      expect(after.playheadUs).toBe(1_250_000);
+      expect(after.project).toBe(project);
+      expect(after.past).toBe(past);
+      expect(after.future).toBe(future);
+    }
+    store.setSelectedClip(null);
+    expect(useEditorStore.getState().activeTool).toBe("music");
+  });
+
+  it("mobile text and caption actions open the intended workspace without clearing selection", () => {
+    const store = useEditorStore.getState();
+    store.addHook("Headline");
+    const hook = useEditorStore.getState().project.tracks.find((t) => t.type === "hook")!.clips[0];
+    store.setSelectedClip(hook.id);
+    store.openMobileSheet("cta");
+    expect(useEditorStore.getState()).toMatchObject({
+      mobileSheetPanel: "workspace", activeTool: "text", textKind: "cta", selectedClipId: hook.id,
+    });
+    store.openMobileSheet("hooks");
+    expect(useEditorStore.getState().textKind).toBe("headline");
+    store.openMobileSheet("captions");
+    expect(useEditorStore.getState().activeTool).toBe("captions");
+    store.openMobileSheet("inspector");
+    expect(useEditorStore.getState().activeTool).toBe("text");
+    store.openMobileSheet("volume");
+    expect(useEditorStore.getState().mobileSheetPanel).toBe("volume");
+    store.closeMobileSheet();
+    expect(useEditorStore.getState().activeTool).toBe("text");
+    expect(useEditorStore.getState().selectedClipId).toBe(hook.id);
+  });
+});

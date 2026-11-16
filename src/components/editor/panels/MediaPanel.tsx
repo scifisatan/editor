@@ -17,7 +17,7 @@ import {
   IconUpload,
 } from "@/components/icons";
 
-export default function MediaPanel() {
+export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overlays" | "music" }) {
   const project = useEditorStore((s) => s.project);
   const importFiles = useEditorStore((s) => s.importFiles);
   const addAssetToTimeline = useEditorStore((s) => s.addAssetToTimeline);
@@ -34,12 +34,13 @@ export default function MediaPanel() {
    * instead of shuffling grouped sections around — no layout jumps.
    */
   type MediaFilter = "all" | "video" | "image" | "audio";
-  const [filter, setFilter] = useState<MediaFilter>("all");
+  const [chosenFilter, setFilter] = useState<MediaFilter>("all");
 
+  const filter = mode === "music" ? "audio" : chosenFilter;
   const videos = project.mediaAssets.filter((a) => a.type === "video");
   const audios = project.mediaAssets.filter((a) => a.type === "audio");
   const images = project.mediaAssets.filter((a) => a.type === "image");
-  const isEmpty = project.mediaAssets.length === 0;
+  const isEmpty = mode === "music" ? audios.length === 0 : mode === "overlays" ? videos.length + images.length === 0 : project.mediaAssets.length === 0;
   const filterEmpty =
     (filter === "video" && videos.length === 0) ||
     (filter === "image" && images.length === 0) ||
@@ -52,7 +53,7 @@ export default function MediaPanel() {
         ? images
         : filter === "audio"
           ? audios
-          : [...videos, ...images, ...audios];
+          : mode === "overlays" ? [...videos, ...images] : [...videos, ...images, ...audios];
 
   const receive = async (files: FileList | null) => {
     setDragging(false);
@@ -84,7 +85,7 @@ export default function MediaPanel() {
           <span className="text-ink-muted">
             <IconFilm size={15} />
           </span>
-          Media
+          {mode === "music" ? "Music" : mode === "overlays" ? "Overlays" : "Media"}
         </h2>
 
         <div className="flex-1" />
@@ -104,7 +105,7 @@ export default function MediaPanel() {
       {/* Type filter, right-aligned directly under the header. Counts turn it
           into an inventory: you can see a type is missing (or how loaded it
           is) without scrolling the grid. */}
-      {!isEmpty && (
+      {!isEmpty && mode === "media" && (
         <div className="flex justify-end">
           <Segmented
             size="sm"

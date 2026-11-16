@@ -20,6 +20,8 @@ import {
   IconFilm,
   IconLock,
   IconMagnet,
+  IconPause,
+  IconPlay,
   IconVolumeMute,
 } from "@/components/icons";
 
@@ -539,8 +541,26 @@ export default function MobileScrubber() {
 
   return (
     <div className="relative flex select-none flex-col">
-      {/* Top Scrubber Toolbar: Snapping toggle & Timecode */}
-      <div className="flex h-7 shrink-0 items-center justify-between px-1 pb-1 text-2xs">
+      {/* Top Scrubber Toolbar: Snapping toggle · Play · Timecode.
+          Play lives here, not in a dock: this row is always present on
+          mobile, with or without a selection, so playback is never lost.
+          The preview's transport pill is hidden below `sm`. */}
+      <div className="relative flex h-11 shrink-0 items-center justify-between px-1 pb-1 text-2xs">
+        <button
+          type="button"
+          onClick={() => playbackController.toggle()}
+          disabled={durationUs <= 0}
+          aria-label={isPlaying ? "Pause" : "Play"}
+          className={cx(
+            "absolute left-1/2 top-0 flex h-10 w-10 -translate-x-1/2 cursor-pointer items-center justify-center rounded-xl",
+            "bg-primary text-primary-foreground shadow-e1 transition-colors duration-(--dur-1)",
+            "hover:bg-primary-hover active:bg-primary-press",
+            "disabled:pointer-events-none disabled:opacity-40",
+            !isPlaying && "pl-0.5",
+          )}
+        >
+          {isPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
+        </button>
         <div className="flex items-center gap-1.5">
           <button
             onClick={toggleSnapping}

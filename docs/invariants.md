@@ -524,3 +524,17 @@ somewhere else, that copy is a bug: replace it with the ID.
 | `lib/media/export/ExportService.ts`, `lib/workers/export.worker.ts` | INV-EXPORT-003, INV-RES-002, INV-LAYER-002 |
 | `lib/stores/editorStore.ts` | INV-STORE-001/002/003/004, INV-HIST-002, INV-RES-004, INV-LAYER-003 |
 | `lib/telemetry/` | INV-TELEM-001/002/003 |
+
+## INV-UI — workspace continuity
+
+### INV-UI-001 — Tool navigation is independent of selection and editing history
+
+Switching or collapsing the working panel must preserve selection, playhead,
+project identity, and undo/redo stacks. Mobile creator shortcuts resolve to the
+same active tool; utility sheets do not replace it. Selecting a clip does not
+change the active task.
+
+**Failure symptom:** opening Text loses the selected clip, moves playback, or
+clears redo; mobile CTA opens an unrelated panel.
+**Tier:** unit — `tests/unit/editorStore.test.ts`, working panel navigation.
+**Owner:** `lib/stores/editorStore.ts`, `lib/stores/workspace.ts`.

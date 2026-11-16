@@ -46,7 +46,7 @@ export function OverlayCard({
       <TextInput
         value={overlay.text}
         onChange={(e) => updateOverlay(clip.id, { text: e.target.value })}
-        className="text-[13px] py-2"
+        className="text-sm py-2"
         aria-label={title}
       />
 
@@ -81,13 +81,13 @@ export function OverlayCard({
       <div className="grid grid-cols-2 gap-2">
         {colorMode === "text" ? (
           <ColorWell
-            label="Colour"
+            label="Text color"
             value={overlay.style.color}
             onChange={(color) => updateOverlayStyle(clip.id, { color })}
           />
         ) : (
           <ColorWell
-            label="Plate"
+            label="Background color"
             value={overlay.style.backgroundColor ?? "#FF2D55E6"}
             onChange={(backgroundColor) => updateOverlayStyle(clip.id, { backgroundColor })}
           />
@@ -111,7 +111,7 @@ export function OverlayCard({
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <Field label="Position X" hint={`${Math.round(overlay.position.x * 100)}%`}>
+        <Field label="Horizontal position" hint={`${Math.round(overlay.position.x * 100)}%`}>
           <div className="flex h-[30px] items-center">
             <input
               type="range"
@@ -128,7 +128,7 @@ export function OverlayCard({
             />
           </div>
         </Field>
-        <Field label="Position Y" hint={`${Math.round(overlay.position.y * 100)}%`}>
+        <Field label="Vertical position" hint={`${Math.round(overlay.position.y * 100)}%`}>
           <div className="flex h-[30px] items-center">
             <input
               type="range"
@@ -151,19 +151,13 @@ export function OverlayCard({
 }
 
 /** Clickable AI suggestion. */
-export function SuggestionButton({
-  text,
-  onClick,
-}: {
-  text: string;
-  onClick: () => void;
-}) {
+export function SuggestionButton({ text, onClick }: { text: string; onClick: () => void }) {
   return (
     <button
       onClick={onClick}
       className="group flex w-full items-start gap-2 rounded-md border border-transparent bg-surface-2 px-3 py-2.5 text-left transition-colors duration-150 hover:border-primary-line hover:bg-surface-3"
     >
-      <span className="mt-px text-xs leading-snug text-ink-muted transition-colors group-hover:text-ink">
+      <span className="mt-px text-sm leading-snug text-ink-muted transition-colors group-hover:text-ink">
         <span className="text-ink-faint">“</span>
         {text}
         <span className="text-ink-faint">”</span>

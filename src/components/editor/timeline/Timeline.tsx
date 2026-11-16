@@ -1,5 +1,7 @@
 "use client";
 
+import { selectionWorkspace } from "@/lib/stores/workspace";
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import TimelineRuler from "./TimelineRuler";
@@ -561,7 +563,10 @@ export default function Timeline({ height }: { height: number }) {
                   return (
                     <ContextMenuItem
                       key={action}
-                      onClick={() => useEditorStore.getState().setInspectorOpen(true)}
+                      onClick={() => {
+                        const store = useEditorStore.getState();
+                        store.setActiveTool(selectionWorkspace(store.project, store.selectedClipId) ?? store.activeTool);
+                      }}
                     >
                       {ctxKind === "caption"
                         ? <IconCaptions size={14} />

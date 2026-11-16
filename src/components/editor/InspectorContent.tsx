@@ -1,35 +1,16 @@
 "use client";
 
 import { useEditorStore } from "@/lib/stores/editorStore";
-import type { InspectorTool } from "@/lib/stores/editorStore";
 import { findClip } from "@/lib/editor/timeline/TimelineEngine";
-import CaptionPanel from "./panels/CaptionPanel";
-import HookPanel from "./panels/HookPanel";
-import CTAPanel from "./panels/CTAPanel";
 import CaptionInspector from "./panels/CaptionInspector";
 import AudioClipInspector from "./panels/AudioClipInspector";
 import FilterSection from "./panels/FilterSection";
 import { OverlayCard } from "./panels/OverlayEditor";
-import { Button, Field, NumberInput, Segmented } from "@/components/ui";
+import { Button, Field, NumberInput } from "@/components/ui";
 import { IconFilm, IconMegaphone, IconSpark, IconTrash } from "@/components/icons";
 
-const TOOLS: Array<{ value: InspectorTool; label: string }> = [
-  { value: "captions", label: "Captions" },
-  { value: "hooks", label: "Hooks" },
-  { value: "cta", label: "CTA" },
-];
-
-/**
- * Inspector content — the inner panel logic shared by the desktop Inspector
- * sidebar and the mobile bottom sheet.
- *
- * When a clip is selected, shows the clip's controls (audio, caption, overlay,
- * or media inspector with timing + filters). When nothing is selected, shows
- * the generator tools (captions, hooks, CTAs).
- */
+/** Controls for an explicitly matched selection inside the working panel. */
 export default function InspectorContent() {
-  const tool = useEditorStore((s) => s.inspectorTool);
-  const setTool = useEditorStore((s) => s.setInspectorTool);
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const trimClip = useEditorStore((s) => s.trimClip);
@@ -44,6 +25,7 @@ export default function InspectorContent() {
         return <AudioClipInspector clipId={clip.id} />;
       case "caption":
         return <CaptionInspector clipId={clip.id} />;
+      case "text":
       case "hook":
         return (
           <OverlayCard
@@ -125,19 +107,5 @@ export default function InspectorContent() {
     }
   }
 
-  return (
-    <div className="space-y-4">
-      <Segmented
-        size="sm"
-        className="w-full"
-        ariaLabel="Text and audio tools"
-        value={tool}
-        onChange={setTool}
-        options={TOOLS}
-      />
-      {tool === "captions" && <CaptionPanel />}
-      {tool === "hooks" && <HookPanel />}
-      {tool === "cta" && <CTAPanel />}
-    </div>
-  );
+  return null;
 }

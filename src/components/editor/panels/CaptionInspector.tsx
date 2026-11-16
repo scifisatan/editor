@@ -29,7 +29,6 @@ const ALIGNMENTS = [
 export default function CaptionInspector({ clipId }: { clipId: string }) {
   const project = useEditorStore((s) => s.project);
   const updateCaptionText = useEditorStore((s) => s.updateCaptionText);
-  const updateCaptionStyle = useEditorStore((s) => s.updateCaptionStyle);
   const trimClip = useEditorStore((s) => s.trimClip);
   const deleteClipById = useEditorStore((s) => s.deleteClipById);
 
@@ -39,9 +38,6 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
   const clip = track?.clips.find((c) => c.id === clipId);
   if (!clip?.caption) return null;
 
-  const style = project.captionStyles.find((s) => s.id === project.captionStyleId);
-  const positionY = style?.positionY ?? 0.85;
-
   return (
     <section className="space-y-3.5 rounded-lg border border-line bg-surface-2 p-3.5">
       <header className="flex items-center gap-2">
@@ -49,7 +45,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
           <IconType size={13} />
         </span>
         <h3 className="text-2xs font-semibold uppercase tracking-[0.09em] text-ink-muted">
-          Caption inspector
+          Selected caption
         </h3>
       </header>
 
@@ -57,7 +53,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
         value={clip.caption.text}
         onChange={(e) => updateCaptionText(clipId, e.target.value)}
         rows={2}
-        className="text-[13px]"
+        className="text-sm"
         aria-label="Caption text"
       />
 
@@ -89,6 +85,27 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
         </Field>
       </div>
 
+      <Button
+        variant="danger"
+        size="sm"
+        block
+        icon={<IconTrash size={13} />}
+        onClick={() => deleteClipById(clipId)}
+      >
+        Delete caption
+      </Button>
+    </section>
+  );
+}
+
+export function CaptionGlobalStyleControls() {
+  const project = useEditorStore((s) => s.project);
+  const updateCaptionStyle = useEditorStore((s) => s.updateCaptionStyle);
+  const style = project.captionStyles.find((s) => s.id === project.captionStyleId);
+  const positionY = style?.positionY ?? 0.85;
+
+  return (
+    <div className="space-y-3.5">
       {style && (
         <>
           <div className="grid grid-cols-2 gap-2">
@@ -112,9 +129,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
                   min={20}
                   max={90}
                   value={Math.round(style.fontSize * 1000)}
-                  onChange={(e) =>
-                    updateCaptionStyle({ fontSize: Number(e.target.value) / 1000 })
-                  }
+                  onChange={(e) => updateCaptionStyle({ fontSize: Number(e.target.value) / 1000 })}
                   aria-label="Caption size"
                 />
               </div>
@@ -136,7 +151,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Decoration toggles */}
             <div className="flex items-center gap-1.5">
               <ToggleChip
@@ -173,7 +188,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
                     aria-label={a.label}
                     aria-pressed={Math.abs(positionY - a.y) < 0.02}
                     className={cx(
-                      "flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors",
+                      "flex h-11 w-11 items-center justify-center rounded-[6px] transition-colors",
                       Math.abs(positionY - a.y) < 0.02
                         ? "bg-surface-4 text-primary"
                         : "text-ink-faint hover:text-ink",
@@ -187,17 +202,7 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
           </div>
         </>
       )}
-
-      <Button
-        variant="danger"
-        size="sm"
-        block
-        icon={<IconTrash size={13} />}
-        onClick={() => deleteClipById(clipId)}
-      >
-        Delete caption
-      </Button>
-    </section>
+    </div>
   );
 }
 
@@ -219,7 +224,7 @@ function ToggleChip({
         aria-label={label}
         aria-pressed={active}
         className={cx(
-          "flex h-8 w-8 items-center justify-center rounded-sm border transition-colors duration-150",
+          "flex h-11 w-11 items-center justify-center rounded-sm border transition-colors duration-150",
           active
             ? "border-primary-line bg-primary-soft text-primary"
             : "border-line bg-surface-1 text-ink-faint hover:text-ink hover:border-line-strong",

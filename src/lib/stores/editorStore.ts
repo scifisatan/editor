@@ -1,3 +1,4 @@
+import { selectionWorkspace, type WorkspaceTool } from "./workspace";
 /**
  * Editor store (Zustand) — a THIN façade.
  *
@@ -78,20 +79,14 @@ import {
 
 /** Which panel the mobile bottom sheet is showing (null = closed). */
 export type MobileSheetPanel =
-  | "media"
-  | "inspector"
-  | "captions"
-  | "hooks"
-  | "cta"
+  | "workspace"
   | "filters"
   | "volume"
   | "timing"
   | "aspect"
   | null;
 
-/** Which generator tool the right-hand inspector shows while no clip is
- *  selected. Selection-based content always wins over this. */
-export type InspectorTool = "captions" | "hooks" | "cta";
+export type MobileSheetRequest = NonNullable<MobileSheetPanel> | WorkspaceTool | "inspector" | "hooks" | "cta";
 
 /** How vertical space is split between preview and timeline. */
 export type LayoutMode = "flexible" | "preview" | "timeline";
@@ -152,12 +147,10 @@ export interface EditorUIState {
   playheadUs: number;
   zoom: number; // pixels per second on the timeline
   isPlaying: boolean;
-  /** Left media sidebar visibility — ⌘J slides it away like a VS Code panel. */
-  mediaPanelOpen: boolean;
-  /** Right inspector visibility — ⌘B. */
-  inspectorOpen: boolean;
-  /** Generator tool shown in the inspector while nothing is selected. */
-  inspectorTool: InspectorTool;
+  /** One working panel; task choice is independent of clip selection. */
+  workspaceOpen: boolean;
+  activeTool: WorkspaceTool;
+  textKind: "headline" | "cta";
   isExporting: boolean;
   /** Newest last. A queue, not a slot: importing five files where three fail
    *  used to show one message and drop the rest. */
@@ -220,11 +213,11 @@ export interface EditorStore extends EditorUIState {
   canRedo(): boolean;
 
   // --- ui state ---
-  toggleMediaPanel(): void;
-  toggleInspector(): void;
-  /** Explicit inspector open/close (contextual toolbar "Edit" action). */
-  setInspectorOpen(open: boolean): void;
-  setInspectorTool(tool: InspectorTool): void;
+  toggleWorkspace(): void;
+  /** Explicit working-panel visibility. */
+  setWorkspaceOpen(open: boolean): void;
+  setActiveTool(tool: WorkspaceTool): void;
+  setTextKind(kind: "headline" | "cta"): void;
   setSelectedClip(clipId: string | null): void;
   /** Add/remove a clip from the selection (shift/cmd-click). */
   toggleClipSelection(clipId: string): void;
@@ -244,7 +237,7 @@ export interface EditorStore extends EditorUIState {
   showToast(message: string, action?: ToastAction): void;
   dismissToast(id: string): void;
   /** Open the mobile bottom sheet to a specific panel. */
-  openMobileSheet(panel: NonNullable<MobileSheetPanel>): void;
+  openMobileSheet(panel: MobileSheetRequest): void;
   /** Close the mobile bottom sheet. */
   closeMobileSheet(): void;
 
@@ -482,9 +475,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   zoom: 60,
   layoutMode: "flexible",
   isPlaying: false,
-  mediaPanelOpen: true,
-  inspectorOpen: true,
-  inspectorTool: "captions",
+  workspaceOpen: true,
+  activeTool: "media",
+  textKind: "headline",
   isExporting: false,
   toasts: [],
   saveState: "idle",
@@ -591,10 +584,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   canUndo: () => history.undoDepth > 0,
   canRedo: () => history.redoDepth > 0,
 
-  toggleMediaPanel: () => set((s) => ({ mediaPanelOpen: !s.mediaPanelOpen })),
-  toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
-  setInspectorOpen: (open) => set({ inspectorOpen: open }),
-  setInspectorTool: (tool) => set({ inspectorTool: tool }),
+  toggleWorkspace: () => set((s) => ({ workspaceOpen: !s.workspaceOpen })),
+  setWorkspaceOpen: (open) => set({ workspaceOpen: open }),
+  setTextKind: (textKind) => set({ textKind }),
+  setActiveTool: (tool) => set({ activeTool: tool, workspaceOpen: true }),
   setSelectedClip: (clipId) =>
     set({ selectedClipId: clipId, selectedClipIds: clipId ? [clipId] : [] }),
   toggleClipSelection: (clipId) => {
@@ -627,7 +620,14 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   dismissToast(id) {
     set({ toasts: get().toasts.filter((t) => t.id !== id) });
   },
-  openMobileSheet: (panel) => set({ mobileSheetPanel: panel }),
+  openMobileSheet: (panel) => {
+    const tool: WorkspaceTool | null = panel === "hooks" || panel === "cta" ? "text"
+      : panel === "inspector" ? selectionWorkspace(get().project, get().selectedClipId) ?? get().activeTool
+      : ["media", "text", "captions", "overlays", "music"].includes(panel) ? panel as WorkspaceTool : null;
+    if (panel === "hooks" || panel === "cta") set({ textKind: panel === "cta" ? "cta" : "headline" });
+    set(tool ? { mobileSheetPanel: "workspace", activeTool: tool, workspaceOpen: true }
+      : { mobileSheetPanel: panel as MobileSheetPanel });
+  },
   closeMobileSheet: () => set({ mobileSheetPanel: null }),
 
   _setPlayhead: (us) => set({ playheadUs: us }),
@@ -1701,8 +1701,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       // inspector, on the captions tool, with nothing selected so the
       // transcript is what the user actually sees.
       get().setSelectedClip(null);
-      get().setInspectorTool("captions");
-      set({ inspectorOpen: true });
+      get().setActiveTool("captions");
+      set({ workspaceOpen: true });
     } catch (err) {
       console.error("[captions] generation failed", err);
       get().showToast("Caption generation failed. Please try again.");

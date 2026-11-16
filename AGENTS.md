@@ -17,6 +17,7 @@ edit. Everything else is one hop away and listed below.
 | Change domain/render/media behavior | [docs/invariants.md](docs/invariants.md) — find the `INV-*` IDs your files own | grep, not full read |
 | Understand how a change flows through the system | [docs/architecture.md](docs/architecture.md) | ~250 lines |
 | Do a *kind* of change you've done before | [docs/playbooks.md](docs/playbooks.md) — recipe per intent | one section |
+| Work on the UGC editor UI/UX rollout | [docs/ugc-ui-progress.md](docs/ugc-ui-progress.md), then your task in [docs/ugc-ui-plan.md](docs/ugc-ui-plan.md) | checkpoint + one task |
 | Run / observe / drive the app | [docs/agent-interface.md](docs/agent-interface.md) | one section |
 | Know what's deliberately unbuilt | [docs/plan.md](docs/plan.md) | skim |
 | Know *why* something is the way it is | [docs/decisions.md](docs/decisions.md) | grep by topic |

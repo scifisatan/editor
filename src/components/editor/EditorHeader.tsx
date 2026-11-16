@@ -10,7 +10,6 @@ import { Button, IconButton, Segmented, Tooltip, cx } from "@/components/ui";
 import {
   IconExport,
   IconPanelLeft,
-  IconPanelRight,
   IconRatioLandscape,
   IconRatioPortrait,
   IconRatioSquare,
@@ -74,10 +73,8 @@ export default function EditorHeader() {
   const redo = useEditorStore((s) => s.redo);
   const canUndo = useEditorStore((s) => s.past.length > 0);
   const canRedo = useEditorStore((s) => s.future.length > 0);
-  const mediaPanelOpen = useEditorStore((s) => s.mediaPanelOpen);
-  const inspectorOpen = useEditorStore((s) => s.inspectorOpen);
-  const toggleMediaPanel = useEditorStore((s) => s.toggleMediaPanel);
-  const toggleInspector = useEditorStore((s) => s.toggleInspector);
+  const workspaceOpen = useEditorStore((s) => s.workspaceOpen);
+  const toggleWorkspace = useEditorStore((s) => s.toggleWorkspace);
   const [showExport, setShowExport] = useState(false);
 
   const durationUs = projectDurationUs(project);
@@ -88,10 +85,10 @@ export default function EditorHeader() {
       {/* Panel toggle for desktop only */}
       <span className="hidden sm:flex">
         <IconButton
-          label="Toggle media panel  ⌘J"
+          label="Toggle working panel  ⌘J / ⌘B"
           icon={<IconPanelLeft size={16} />}
-          onClick={toggleMediaPanel}
-          aria-pressed={mediaPanelOpen}
+          onClick={toggleWorkspace}
+          aria-pressed={workspaceOpen}
           size="sm"
         />
       </span>
@@ -193,15 +190,7 @@ export default function EditorHeader() {
           disabled={!canRedo}
           size="sm"
         />
-        <span className="hidden sm:flex">
-          <IconButton
-            label="Toggle inspector  ⌘B"
-            icon={<IconPanelRight size={16} />}
-            onClick={toggleInspector}
-            aria-pressed={inspectorOpen}
-            size="sm"
-          />
-        </span>
+
       </div>
 
       <span aria-hidden className="hidden sm:block mx-0.5 h-4 w-px bg-line-subtle" />

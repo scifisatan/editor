@@ -99,6 +99,16 @@ app cannot — so green tests would stop implying a working app.
 
 ---
 
+### Shared UGC working panel (2026-09-28)
+
+The editor has one active tool and one panel visibility state. Desktop and mobile
+reuse the same mounted Workspace through a responsive MobileSheet wrapper.
+Each tool has its own hidden/inert scroll container; project identity keys the
+workspace. This preserves unfinished text and transcript position even across
+viewport changes. Separate desktop/mobile panel trees would duplicate drafts or
+require lifting every panel's local state. Legacy mobile creator requests map to
+the canonical tool; utility sheets keep their own presentation route.
+
 ## Surprise ledger
 
 Format: **S-nnn · what surprised you · what is actually true · where it is now
@@ -217,6 +227,27 @@ the comment and the warning survives. Rung 2 is now silent; treat any lint
 output as yours.
 
 ---
+
+### S-011 · Dependency restore must finish before retrying
+
+The initial sandboxed npm install can remain active while network resolution
+retries. Wait for it to exit before an authorized npm ci retry: overlapping
+installs can report success yet leave missing package files and dangling bin
+links. A clean sequential npm ci restored this checkout without lockfile changes.
+
+---
+
+### S-012 · Seeding the browser without a control plane, and the hidden-pane trap
+
+Until `window.reelcut` exists (`PLAN-P0-4`), the dev server lets you reach the
+real store from page JS: `const { useEditorStore } = await
+import('/src/lib/stores/editorStore.ts')`, then call public actions
+(`importFiles`, `addAssetToTimeline`, `setSelectedClip`). A synthetic clip can be
+made in-page with `canvas.captureStream()` + `MediaRecorder` — no binary fixture.
+Trap: when the browser pane is hidden, `requestAnimationFrame` never fires, so a
+rAF-driven recorder hangs forever. Drive the canvas with `setInterval` and stop
+on a `setTimeout`. Also, if port 5173 is already taken by the user's own
+`npm run dev`, `preview_start {name}` fails — open `{url: "http://localhost:5173"}`.
 
 ## How to add to this file
 

@@ -2,27 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
-import type { MobileSheetPanel } from "@/lib/stores/editorStore";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import EditorHeader from "./EditorHeader";
 import Sidebar from "./Sidebar";
-import Inspector from "./Inspector";
+import { ToolNavigation } from "./Workspace";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
 import MobileScrubber from "./mobile/MobileScrubber";
-import MobileSheet from "./mobile/MobileSheet";
 import MobileDock from "./mobile/MobileDock";
-import {
-  MobileAspectPanel,
-  MobileFilterPanel,
-  MobileTimingPanel,
-  MobileVolumePanel,
-} from "./mobile/MobilePanels";
-import MediaPanel from "./panels/MediaPanel";
-import CaptionPanel from "./panels/CaptionPanel";
-import HookPanel from "./panels/HookPanel";
-import CTAPanel from "./panels/CTAPanel";
-import InspectorContent from "./InspectorContent";
 import { TooltipProvider } from "@/components/ui";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconAlert, IconInfo } from "@/components/icons";
@@ -34,7 +21,7 @@ import { IconAlert, IconInfo } from "@/components/icons";
  *  drag frame and again on window resize. */
 const MIN_TIMELINE = 132;
 const MIN_PREVIEW = 220;
-const DEFAULT_TIMELINE = 300;
+const DEFAULT_TIMELINE = 220;
 /** The separator row between the middle panels and the timeline (h-1.5). */
 const HANDLE_H = 6;
 const STORAGE_KEY = "reelcut:timeline-height";
@@ -146,12 +133,10 @@ export default function Editor() {
   const dismissToast = useEditorStore((s) => s.dismissToast);
   const [splitAreaRef, split] = useTimelineSplit();
 
-  // Mobile shell: two completely different trees, switched by a media query
-  // matching the `sm` breakpoint (640px) — consistent with the dialog's
+  // Shared workspace instances survive the responsive switch at 640px,
+  // consistent with the dialog's
   // `bottomStickOnMobile` and the header's Tailwind `sm:` responsive rules.
   const isMobile = useMediaQuery("(max-width: 640px)");
-  const mobileSheetPanel = useEditorStore((s) => s.mobileSheetPanel);
-  const closeMobileSheet = useEditorStore((s) => s.closeMobileSheet);
 
   useEffect(() => {
     void initialize();
@@ -209,7 +194,8 @@ export default function Editor() {
       .join(", ");
 
     const modalIsOpen = () =>
-      document.querySelector(KEYBOARD_OWNING_LAYERS) !== null;
+      document.querySelector(KEYBOARD_OWNING_LAYERS) !== null ||
+      useEditorStore.getState().mobileSheetPanel !== null && window.matchMedia("(max-width: 640px)").matches;
 
     const onKey = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
@@ -242,15 +228,14 @@ export default function Editor() {
             e.preventDefault();
             store.duplicateSelectedClips();
             return;
-          // Panel toggles mirror VS Code: ⌘J for the left side panel, ⌘B for
-          // the right one. The preview simply grows to claim the space.
+          // Both existing panel shortcuts toggle the single working panel.
           case "j":
             e.preventDefault();
-            store.toggleMediaPanel();
+            store.toggleWorkspace();
             return;
           case "b":
             e.preventDefault();
-            store.toggleInspector();
+            store.toggleWorkspace();
             return;
         }
       }
@@ -348,20 +333,6 @@ export default function Editor() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  /* -------------------------------------------------------------- titles */
-
-  const SHEET_TITLES: Record<NonNullable<MobileSheetPanel>, string> = {
-    media: "Media Library",
-    inspector: "Clip Inspector",
-    captions: "Auto Captions & Subtitles",
-    hooks: "AI Hook Generator",
-    cta: "AI Call to Action",
-    filters: "Filter Presets",
-    volume: "Volume & Audio",
-    timing: "Clip Timing",
-    aspect: "Canvas Aspect Ratio",
-  };
-
   return (
     // A single shared provider means every tooltip in the editor uses one
     // delay budget: the first costs 400ms, neighbours open instantly while the
@@ -388,54 +359,24 @@ export default function Editor() {
 
         <EditorHeader />
 
+        <div ref={splitAreaRef} className="flex min-h-0 flex-1">
+          <Sidebar mobile={isMobile} />
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <VideoPreview />
+          </main>
+        </div>
         {isMobile ? (
-          /* ====================================================== MOBILE */
           <>
-            {/* Preview fills available space between header and scrubber. */}
-            <main className="flex min-h-[220px] flex-1 flex-col overflow-hidden">
-              <VideoPreview />
-            </main>
-
-            {/* Scrubber replaces the full multi-track timeline on mobile. */}
             <div className="shrink-0 border-t border-line-subtle bg-surface-1 px-2 py-1">
               <MobileScrubber />
             </div>
-
-            {/* Persistent bottom action dock. */}
+            {/* Clip actions (only while selected) sit next to the timeline
+                they act on; the tool row is the single, always-present nav. */}
             <MobileDock />
-
-            {/* Bottom sheet — the mobile replacement for sidebar + inspector.
-                Always mounted so panel state survives open/close. */}
-            <MobileSheet
-              open={mobileSheetPanel !== null}
-              onClose={closeMobileSheet}
-              title={mobileSheetPanel ? SHEET_TITLES[mobileSheetPanel] : ""}
-            >
-              {mobileSheetPanel === "media" && <MediaPanel />}
-              {mobileSheetPanel === "captions" && <CaptionPanel />}
-              {mobileSheetPanel === "hooks" && <HookPanel />}
-              {mobileSheetPanel === "cta" && <CTAPanel />}
-              {mobileSheetPanel === "filters" && <MobileFilterPanel />}
-              {mobileSheetPanel === "volume" && <MobileVolumePanel />}
-              {mobileSheetPanel === "timing" && <MobileTimingPanel />}
-              {mobileSheetPanel === "aspect" && <MobileAspectPanel />}
-              {mobileSheetPanel === "inspector" && <InspectorContent />}
-            </MobileSheet>
+            <ToolNavigation mobile />
           </>
         ) : (
-          /* ===================================================== DESKTOP */
           <>
-            {/* Middle row: media library · preview · inspector. Both side
-                panels collapse to zero width (⌘J / ⌘B) and the preview
-                absorbs them. */}
-            <div ref={splitAreaRef} className="flex min-h-0 flex-1">
-              <Sidebar />
-              <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <VideoPreview />
-              </main>
-              <Inspector />
-            </div>
-
             {/* Split handle. `separator` with aria-orientation is the role a
                 screen reader announces as a resizable divider. */}
             <div
