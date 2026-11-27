@@ -10,18 +10,22 @@ import TimelinePlayhead from "./TimelinePlayhead";
 import { projectDurationUs, findClip } from "@/lib/editor/timeline/TimelineEngine";
 import { canMergeCaptions, canSplitAt } from "@/lib/editor/timeline/TimelineOperations";
 import {
+  ZOOM_MAX_PX_PER_SEC,
+  ZOOM_MIN_PX_PER_SEC,
   anchoredScrollLeft,
+  fitZoom,
   timeAtViewportPx,
 } from "@/lib/editor/timeline/TimelineViewport";
+import { formatTimecode } from "@/lib/editor/model/defaults";
 import { TOOLBAR_ITEMS, resolveSelectionKind } from "./toolbarConfig";
 import {
-  COLLAPSED_TRACK_HEIGHT,
   GUTTER_WIDTH,
   GROUP_RANK,
   RULER_HEIGHT,
   TRACK_HEIGHTS,
   TRACK_THEME,
   groupOf,
+  laneHeight,
 } from "./trackTheme";
 import { IconButton, Kbd, Slider, Tooltip, cx } from "@/components/ui";
 import { Button as CossButton } from "@/components/ui/button";
@@ -108,9 +112,27 @@ const SHORTCUT_GROUPS: Array<{
   },
 ];
 
-export default function Timeline({ height }: { height: number }) {
+/** The only per-frame text in the toolbar, isolated so it re-renders alone. */
+function PlayheadSeconds() {
+  return <>{useEditorStore((s) => (s.playheadUs / 1e6).toFixed(2))}</>;
+}
+
+export default function Timeline({
+  height,
+  expanded = false,
+  onToggleExpand,
+}: {
+  height: number;
+  /** Whether the shell is currently giving the timeline all spare height. */
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+}) {
   const project = useEditorStore((s) => s.project);
-  const playheadUs = useEditorStore((s) => s.playheadUs);
+  // NOTE: no `playheadUs` subscription here, deliberately. Playback moves
+  // the playhead every frame, and subscribing re-rendered this component and
+  // EVERY track row and clip at 60fps — playback lag that grew with clip
+  // count. Playhead-dependent bits read it through narrow selectors, a store
+  // subscription, or getState() at event time instead.
   const zoom = useEditorStore((s) => s.zoom); // px per second
   const setZoom = useEditorStore((s) => s.setZoom);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
@@ -179,6 +201,10 @@ export default function Timeline({ height }: { height: number }) {
     [orderedTracks, everUsed],
   );
 
+  // The base visual lane — first video lane in project order, which is the
+  // bottom of the composite (see GROUP_RANK). Same rule as selectionWorkspace.
+  const mainTrackId = project.tracks.find((t) => t.type === "video")?.id;
+
   // Contextual toolbar (Phase 1.4): the leading action block derives from
   // WHAT is selected, not a static row. See toolbarConfig for the map.
   const selected = useMemo(
@@ -201,8 +227,10 @@ export default function Timeline({ height }: { height: number }) {
     selectionKind === "caption" &&
     selectedClipIds.length === 2 &&
     canMergeCaptions(project, selectedClipIds[0], selectedClipIds[1]);
-  const canSplitSelection =
-    !!selected && canSplitAt(project, selected.clip.id, playheadUs);
+  // A boolean selector: re-renders only when splittability flips.
+  const canSplitSelection = useEditorStore(
+    (s) => !!s.selectedClipId && canSplitAt(s.project, s.selectedClipId, s.playheadUs),
+  );
 
   // Right-click menu: what was under the pointer decides the contents.
   // Right-clicking an unselected clip selects it first, matching every
@@ -241,6 +269,7 @@ export default function Timeline({ height }: { height: number }) {
     if (scroller) {
       // Default anchor is the playhead when it is on screen — that is what the
       // user is working on — and the viewport centre otherwise.
+      const playheadUs = useEditorStore.getState().playheadUs;
       const playheadViewportPx =
         GUTTER_WIDTH + playheadUs * pxPerUs - scroller.scrollLeft;
       const playheadVisible =
@@ -261,7 +290,7 @@ export default function Timeline({ height }: { height: number }) {
       };
     }
     setZoom(nextZoom);
-  }, [pxPerUs, playheadUs, setZoom]);
+  }, [pxPerUs, setZoom]);
 
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -274,6 +303,31 @@ export default function Timeline({ height }: { height: number }) {
       toPxPerUs: pxPerUs,
     });
   }, [pxPerUs]);
+
+  /** Show the whole edit. Scroll goes to 0 because the whole edit now fits. */
+  const fitToProject = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const next = fitZoom(projectDurationUs(useEditorStore.getState().project), scroller.clientWidth - GUTTER_WIDTH);
+    if (next === null) return;
+    pendingAnchor.current = null;
+    setZoom(next);
+    scroller.scrollLeft = 0;
+  }, [setZoom]);
+
+  /**
+   * Fit once when an edit first has content — opening a project, or the
+   * first footage landing in a new one — so it starts understandable instead
+   * of as the first ten seconds of a long clip. Never again after that for
+   * the same project: refitting on every edit would fight the user's zoom.
+   */
+  const hasContent = durationUs > 0;
+  const fittedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasContent || fittedFor.current === project.id) return;
+    fittedFor.current = project.id;
+    fitToProject();
+  }, [hasContent, project.id, fitToProject]);
 
   /**
    * Wheel gestures, mapped the way every NLE maps them:
@@ -319,22 +373,25 @@ export default function Timeline({ height }: { height: number }) {
   // GUTTER_WIDTH pixels of the viewport, so "visible" starts there — without
   // that offset the playhead parks itself underneath the track names.
   //
-  // Gated on the playhead ACTUALLY having moved: this effect also depends on
-  // pxPerUs, so without the guard it fired on every zoom and yanked the view
-  // back to the playhead, undoing the anchoring above.
-  const lastPlayheadRef = useRef(playheadUs);
+  // Fires only when the playhead ACTUALLY moved — never on zoom alone, which
+  // would yank the view back to the playhead and undo the anchoring above.
+  //
+  // A direct store subscription rather than a render dependency, so following
+  // the playhead never re-renders the timeline (see the note at the top).
   useEffect(() => {
-    const scroller = scrollRef.current;
-    const moved = lastPlayheadRef.current !== playheadUs;
-    lastPlayheadRef.current = playheadUs;
-    if (!scroller || !moved) return;
-    const x = GUTTER_WIDTH + playheadUs * pxPerUs;
-    const viewLeft = scroller.scrollLeft + GUTTER_WIDTH;
-    const viewRight = scroller.scrollLeft + scroller.clientWidth - 80;
-    if (x < viewLeft || x > viewRight) {
-      scroller.scrollLeft = Math.max(0, x - (GUTTER_WIDTH + scroller.clientWidth) / 2);
-    }
-  }, [playheadUs, pxPerUs]);
+    return useEditorStore.subscribe((state, prev) => {
+      const playheadUs = state.playheadUs;
+      if (playheadUs === prev.playheadUs) return;
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const x = GUTTER_WIDTH + playheadUs * pxPerUs;
+      const viewLeft = scroller.scrollLeft + GUTTER_WIDTH;
+      const viewRight = scroller.scrollLeft + scroller.clientWidth - 80;
+      if (x < viewLeft || x > viewRight) {
+        scroller.scrollLeft = Math.max(0, x - (GUTTER_WIDTH + scroller.clientWidth) / 2);
+      }
+    });
+  }, [pxPerUs]);
 
   return (
     <section
@@ -363,13 +420,32 @@ export default function Timeline({ height }: { height: number }) {
           onClick={() => toggleSnapping()}
         />
 
+        {/* Selected timing, said at rest: where the clip sits is the first
+            thing you need before trimming it, and the lane only shows it as
+            geometry. */}
+        {selected && selectionCount <= 1 ? (
+          <span
+            className="ml-1 min-w-0 truncate font-mono text-[11px] tabular-nums text-ink-muted"
+            aria-live="polite"
+          >
+            <span className="text-ink">{formatTimecode(selected.clip.startUs)}</span>
+            {" → "}
+            <span className="text-ink">{formatTimecode(selected.clip.startUs + selected.clip.durationUs)}</span>
+            <span className="text-ink-faint"> · {(selected.clip.durationUs / 1e6).toFixed(1)}s</span>
+          </span>
+        ) : selectionCount > 1 ? (
+          <span className="ml-1 shrink-0 text-[11px] text-ink-muted" aria-live="polite">
+            {selectionCount} clips selected
+          </span>
+        ) : null}
+
         <div className="flex-1" />
 
         {/* Hidden on narrow windows: the transport above the timeline already
             shows this exact value, so it is pure duplication to spend width on
             here when the primary controls need it. */}
         <span className="hidden shrink-0 font-mono text-xs tabular-nums text-ink-muted lg:inline">
-          {(playheadUs / 1e6).toFixed(2)}s
+          <PlayheadSeconds />s
         </span>
 
         <span aria-hidden className="mx-1 hidden h-5 w-px shrink-0 bg-line-subtle lg:block" />
@@ -385,8 +461,8 @@ export default function Timeline({ height }: { height: number }) {
           />
           <Slider
             aria-label="Timeline zoom"
-            min={12}
-            max={300}
+            min={ZOOM_MIN_PX_PER_SEC}
+            max={ZOOM_MAX_PX_PER_SEC}
             value={zoom}
             onValueChange={(v) => zoomTo(Array.isArray(v) ? v[0] : v)}
             // The −/+ buttons beside it still zoom, so on a narrow window the
@@ -401,6 +477,35 @@ export default function Timeline({ height }: { height: number }) {
             onClick={() => zoomTo(zoom * 1.4)}
           />
         </div>
+
+        {/* Visible words, not icons: "fit" and "expand" are the two ways out
+            of a cramped timeline, and they should be findable without hover. */}
+        <button
+          type="button"
+          onClick={fitToProject}
+          disabled={!hasContent}
+          title="Fit the whole edit in view"
+          className="h-7 shrink-0 rounded-md border border-line px-2 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-40"
+        >
+          Fit
+        </button>
+        {onToggleExpand && (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-pressed={expanded}
+            title={expanded ? "Return the timeline to its saved height" : "Give the timeline all spare height"}
+            className={cx(
+              "flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors",
+              expanded
+                ? "border-primary-line bg-primary-soft text-primary"
+                : "border-line text-ink-muted hover:bg-surface-2 hover:text-ink",
+            )}
+          >
+            {expanded ? <IconArrowDown size={12} /> : <IconArrowUp size={12} />}
+            {expanded ? "Collapse" : "Expand"}
+          </button>
+        )}
 
         <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-subtle" />
 
@@ -490,6 +595,7 @@ export default function Timeline({ height }: { height: number }) {
             <div key={track.id} className="flex">
               <TrackGutterRow
                 track={track}
+                isMain={track.id === mainTrackId}
                 allTracks={orderedTracks}
                 canRaise={(() => {
                   const same = orderedTracks.filter((t) => t.type === track.type);
@@ -508,6 +614,7 @@ export default function Timeline({ height }: { height: number }) {
                 selectedClipIds={selectedClipIds}
                 onSelectClip={setSelectedClip}
                 onToggleSelectClip={toggleClipSelection}
+                isMain={track.id === mainTrackId}
               />
             </div>
           ))}
@@ -828,11 +935,13 @@ function NewLaneDropZone({
 /** Gutter cell: identity + mute/visibility/lock + z-order + remove. */
 function TrackGutterRow({
   track,
+  isMain,
   allTracks,
   canRaise,
   canLower,
 }: {
   track: ReturnType<typeof useEditorStore.getState>["project"]["tracks"][number];
+  isMain: boolean;
   allTracks: { id: string }[];
   canRaise: boolean;
   canLower: boolean;
@@ -842,7 +951,11 @@ function TrackGutterRow({
   const group = groupOf(track.type);
   const isVisual = group !== "audio";
   const collapsed = useEditorStore((s) => s.collapsedTrackIds.includes(track.id));
-  const height = collapsed ? COLLAPSED_TRACK_HEIGHT : TRACK_HEIGHTS[track.type];
+  const height = laneHeight(track.type, { main: isMain, collapsed });
+  // A lane kept on screen because undo can still refill it (see `everUsed`).
+  // It stays put so nothing shifts mid-gesture, but says it is empty and
+  // steps back visually, so it reads as spare rather than as content.
+  const empty = track.clips.length === 0;
 
   // Phase 0.3 — lane labels are editable in place: double-click the name.
   const [renaming, setRenaming] = useState(false);
@@ -871,7 +984,7 @@ function TrackGutterRow({
         "group/gutter sticky left-0 z-20 flex shrink-0 items-center gap-1.5",
         "border-r border-b border-line-subtle bg-surface-1 pl-2 pr-1.5",
         "transition-opacity duration-(--dur-1)",
-        dimmed && "opacity-60",
+        (dimmed || empty) && "opacity-60",
       )}
       style={{ height, width: GUTTER_WIDTH }}
       data-gutter-track-id={track.id}
@@ -902,8 +1015,11 @@ function TrackGutterRow({
       ) : (
         <span
           data-lane-name
-          className="min-w-0 flex-1 cursor-text truncate text-[11px] font-medium text-ink-muted"
-          title={`${track.name} — double-click to rename`}
+          className={cx(
+            "min-w-0 flex-1 cursor-text truncate text-[11px]",
+            isMain ? "font-semibold text-ink" : "font-medium text-ink-muted",
+          )}
+          title={`${isMain ? "Main video · " : ""}${track.name} — double-click to rename`}
           onDoubleClick={(e) => {
             e.stopPropagation();
             setRenaming(true);
@@ -924,7 +1040,9 @@ function TrackGutterRow({
             <span>{f.icon}</span>
           </Tooltip>
         ))}
-        {track.clips.length > 0 && (
+        {empty ? (
+          <span className="text-[10px] italic">empty</span>
+        ) : (
           <span className="font-mono text-[10px] tabular-nums">
             {track.clips.length}
           </span>

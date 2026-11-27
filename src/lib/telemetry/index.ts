@@ -114,7 +114,7 @@ export function assetImportFailed(file: File, err: unknown, durationMs: number):
 // Timeline usage
 // ---------------------------------------------------------------------------
 
-export type ClipAddSource = "panel" | "lane-drop" | "canvas-drop-new-lane";
+export type ClipAddSource = "panel" | "lane-drop" | "canvas-drop-new-lane" | "main-video" | "overlay-here";
 
 export function clipAdded(assetType: MediaAsset["type"], source: ClipAddSource): void {
   capture("clip_added", { asset_type: assetType, source });
@@ -137,7 +137,7 @@ export function captionsMerged(): void {
   countOp("captions_merged");
 }
 
-export function textAdded(kind: "hook" | "cta" | "overlay"): void {
+export function textAdded(kind: "hook" | "cta" | "text" | "overlay"): void {
   capture("text_added", { kind });
   countOp("text_added");
 }

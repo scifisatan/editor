@@ -15,16 +15,37 @@ import {
   IconMusic,
   IconTrash,
   IconUpload,
+  IconVolume,
+  IconVolumeMute,
 } from "@/components/icons";
 
-export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overlays" | "music" }) {
+type PanelMode = "media" | "music";
+
+/** One explicit placement a library card offers. The first is also what a
+ *  click on the thumbnail does. */
+interface PlaceAction {
+  /** Visible, short — cards are ~140px wide. */
+  label: string;
+  /** Full sentence for screen readers and the tooltip. */
+  describe: string;
+  run: () => void;
+}
+
+export default function MediaPanel({ mode = "media" }: { mode?: PanelMode }) {
   const project = useEditorStore((s) => s.project);
+  // Subscribe to the whole-second label, not raw µs: playback moves the
+  // playhead every frame, and re-rendering the full media grid at 60fps was
+  // a measurable share of playback jank once the library held a few assets.
+  const here = useEditorStore((s) => formatTimecode(s.playheadUs, false));
   const importFiles = useEditorStore((s) => s.importFiles);
+  const addMainVideo = useEditorStore((s) => s.addMainVideo);
   const addAssetToTimeline = useEditorStore((s) => s.addAssetToTimeline);
+  const addOverlayAtPlayhead = useEditorStore((s) => s.addOverlayAtPlayhead);
   const removeAsset = useEditorStore((s) => s.removeAsset);
   const filmstrips = useEditorStore((s) => s.filmstrips);
   const importQueue = useEditorStore((s) => s.importQueue);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mainVideoInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
   /**
@@ -40,7 +61,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
   const videos = project.mediaAssets.filter((a) => a.type === "video");
   const audios = project.mediaAssets.filter((a) => a.type === "audio");
   const images = project.mediaAssets.filter((a) => a.type === "image");
-  const isEmpty = mode === "music" ? audios.length === 0 : mode === "overlays" ? videos.length + images.length === 0 : project.mediaAssets.length === 0;
+  const isEmpty = mode === "music" ? audios.length === 0 : project.mediaAssets.length === 0;
   const filterEmpty =
     (filter === "video" && videos.length === 0) ||
     (filter === "image" && images.length === 0) ||
@@ -53,16 +74,49 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
         ? images
         : filter === "audio"
           ? audios
-          : mode === "overlays" ? [...videos, ...images] : [...videos, ...images, ...audios];
+          : [...videos, ...images, ...audios];
 
   const receive = async (files: FileList | null) => {
     setDragging(false);
     if (files?.length) await importFiles(files);
   };
 
-  const add = (assetId: string) => {
-    addAssetToTimeline(assetId);
+  // "Main video" means the base lane. Until it has footage there is nothing
+  // to overlay, so overlay actions would be a lie and first use leads.
+  const hasVisualContent = project.tracks.some((t) => t.type === "video" && t.clips.length > 0);
+  const needsMainVideo = mode === "media" && !hasVisualContent;
+
+  const place = (run: () => void) => () => {
     playbackController.pause();
+    run();
+  };
+
+  const actionsFor = (asset: MediaAsset): PlaceAction[] => {
+    const toVideo: PlaceAction = {
+      label: "Add to video",
+      describe: `Add ${asset.name} to the main video`,
+      run: place(() => addAssetToTimeline(asset.id)),
+    };
+    const overlay = (label: string): PlaceAction => ({
+      label,
+      describe: `Add ${asset.name} as an overlay at ${here}`,
+      run: place(() => addOverlayAtPlayhead(asset.id)),
+    });
+    if (asset.type === "audio") {
+      return [{
+        label: "Add music here",
+        describe: `Add ${asset.name} as music at ${here}`,
+        run: place(() => addAssetToTimeline(asset.id)),
+      }];
+    }
+    if (!hasVisualContent) return [toVideo];
+    if (asset.type === "image") return [overlay("Add overlay here")];
+    return [{ ...toVideo, label: "To video" }, overlay("Overlay here")];
+  };
+
+  const pickMainVideo = async (files: FileList | null) => {
+    setDragging(false);
+    if (files?.length) await addMainVideo(files);
   };
 
   return (
@@ -85,7 +139,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
           <span className="text-ink-muted">
             <IconFilm size={15} />
           </span>
-          {mode === "music" ? "Music" : mode === "overlays" ? "Overlays" : "Media"}
+          {mode === "music" ? "Music" : "Media"}
         </h2>
 
         <div className="flex-1" />
@@ -101,6 +155,67 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
             : "Import"}
         </Button>
       </header>
+
+      {/* "Here" is the playhead. Saying the time turns an abstract label into
+          a promise the user can check against the timeline. */}
+      {!needsMainVideo && (mode !== "media" || !isEmpty) && (
+        <p className="text-2xs text-ink-faint">
+          {mode === "music"
+            ? `"Add music here" places audio at the playhead (${here}).`
+            : `"To video" continues the main video. "Overlay here" adds a layer at ${here}.`}
+        </p>
+      )}
+
+      {needsMainVideo && (
+        <button
+          type="button"
+          onClick={() => mainVideoInputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setDragging(true);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void pickMainVideo(e.dataTransfer.files);
+          }}
+          disabled={!!importQueue}
+          className={cx(
+            "w-full cursor-pointer rounded-xl border border-dashed px-4 py-8 text-center",
+            "transition-colors duration-(--dur-1) disabled:cursor-wait",
+            dragging
+              ? "border-primary bg-primary-soft"
+              : "border-primary-line bg-primary-soft/40 hover:bg-primary-soft",
+          )}
+        >
+          <span className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <IconFilm size={18} />
+          </span>
+          <span className="block text-sm font-semibold text-ink">
+            {importQueue
+              ? `Importing ${importQueue.done + 1} of ${importQueue.total}…`
+              : "Add your main video"}
+          </span>
+          <span className="mt-1 block text-2xs text-ink-faint">
+            Imports and places it on the timeline · MP4, WebM, MOV
+          </span>
+        </button>
+      )}
+
+      <input
+        ref={mainVideoInputRef}
+        type="file"
+        accept="video/*,.mp4,.webm,.mov"
+        multiple
+        hidden
+        onChange={async (e) => {
+          await pickMainVideo(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {mode === "music" && <MusicOnTimeline />}
 
       {/* Type filter, right-aligned directly under the header. Counts turn it
           into an inventory: you can see a type is missing (or how loaded it
@@ -158,7 +273,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
       {/* The dropzone only exists while the panel is empty — after that the
           header's Import button takes over and the grid claims the space.
           Files can still be dropped anywhere in the panel at any time. */}
-      {isEmpty ? (
+      {isEmpty && needsMainVideo ? null : isEmpty ? (
         <button
           onClick={() => fileInputRef.current?.click()}
           className={cx(
@@ -184,10 +299,14 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
               ? `Importing ${importQueue.done + 1} of ${importQueue.total}…`
               : dragging
                 ? "Drop to import"
-                : "Import your footage"}
+                : mode === "music"
+                  ? "Import music"
+                  : "Import your footage"}
           </span>
           <span className="mt-1 block text-2xs text-ink-faint">
-            Video · Images · Audio — MP4, WebM, MOV, PNG, JPG
+            {mode === "music"
+              ? "MP3, WAV, M4A — or any file with audio"
+              : "Video · Images · Audio — MP4, WebM, MOV, PNG, JPG"}
           </span>
         </button>
       ) : (
@@ -236,7 +355,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: "media" | "overl
                         : "Still",
                     ]
               }
-              onAdd={() => add(asset.id)}
+              actions={actionsFor(asset)}
               onRemove={() => removeAsset(asset.id)}
             />
           ))}
@@ -282,7 +401,7 @@ function AssetCard({
   fallbackIcon,
   tint,
   contain = false,
-  onAdd,
+  actions,
   onRemove,
 }: {
   asset: MediaAsset;
@@ -291,7 +410,7 @@ function AssetCard({
   fallbackIcon?: React.ReactNode;
   tint?: string;
   contain?: boolean;
-  onAdd: () => void;
+  actions: PlaceAction[];
   onRemove: () => void;
 }) {
   const duration = formatTimecode(asset.metadata.durationUs, false);
@@ -300,7 +419,7 @@ function AssetCard({
   return (
     <div className="group/card relative">
       <button
-        onClick={onAdd}
+        onClick={actions[0].run}
         draggable
         onDragStart={(e) => {
           // Native DnD bridge to the timeline rows: the carried payload is
@@ -318,8 +437,8 @@ function AssetCard({
           store.setPhantomLane(null);
           store.setTimelineDragPreview(null);
         }}
-        aria-label={`Add ${asset.name} to timeline`}
-        title="Click to add at the playhead, or drag onto a timeline lane"
+        aria-label={actions[0].describe}
+        title={`${actions[0].describe}, or drag onto a timeline lane`}
         className={cx(
           "block w-full cursor-pointer rounded-lg text-left",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -360,6 +479,29 @@ function AssetCard({
         </span>
       </button>
 
+      {/* Explicit placement. Fixed height whatever the count, so cards of
+          every type keep one footprint (the anti-jump contract above). */}
+      <span className="mt-1.5 flex h-11 gap-1 sm:h-7">
+        {actions.map((a, i) => (
+          <button
+            key={a.label}
+            type="button"
+            onClick={a.run}
+            aria-label={a.describe}
+            title={a.describe}
+            className={cx(
+              "min-w-0 flex-1 cursor-pointer truncate rounded-md border px-1.5 text-[11px] font-medium",
+              "transition-colors duration-(--dur-1) focus-visible:outline-2 focus-visible:outline-primary",
+              i === 0
+                ? "border-primary-line bg-primary-soft text-primary hover:bg-primary-soft/80"
+                : "border-line bg-surface-2 text-ink-muted hover:bg-surface-3 hover:text-ink",
+            )}
+          >
+            {a.label}
+          </button>
+        ))}
+      </span>
+
       {/* Destructive action sits outside the add button so a stray click on
           the card can never delete the asset. */}
       <span className="absolute right-1.5 top-1.5 opacity-0 transition-opacity duration-(--dur-1) group-hover/card:opacity-100 group-focus-within/card:opacity-100">
@@ -373,5 +515,87 @@ function AssetCard({
         />
       </span>
     </div>
+  );
+}
+
+/**
+ * Music that is already on the timeline, with its level and lane mute right
+ * here — so adjusting music never depends on finding a thin audio clip in
+ * the timeline first. Level is per clip (`clip.gain`); mute is per lane.
+ */
+function MusicOnTimeline() {
+  const project = useEditorStore((s) => s.project);
+  const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
+  const setClipGain = useEditorStore((s) => s.setClipGain);
+  const toggleTrackMuted = useEditorStore((s) => s.toggleTrackMuted);
+
+  const lanes = project.tracks.filter((t) => t.type === "audio" && t.clips.length > 0);
+  if (lanes.length === 0) return null;
+
+  return (
+    <section aria-label="Music on the timeline" className="space-y-2 rounded-lg border border-line bg-surface-2 p-3">
+      <h3 className="text-2xs font-semibold uppercase tracking-[0.09em] text-ink-muted">On the timeline</h3>
+      {lanes.map((lane) => (
+        <div key={lane.id} className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{lane.name}</span>
+            <button
+              type="button"
+              onClick={() => toggleTrackMuted(lane.id)}
+              aria-pressed={!!lane.muted}
+              aria-label={lane.muted ? `Unmute ${lane.name}` : `Mute ${lane.name}`}
+              className={cx(
+                "flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-medium",
+                lane.muted ? "border-danger/40 text-danger" : "border-line text-ink-muted hover:text-ink",
+              )}
+            >
+              {lane.muted ? <IconVolumeMute size={13} /> : <IconVolume size={13} />}
+              {lane.muted ? "Muted" : "Mute"}
+            </button>
+          </div>
+          {[...lane.clips].sort((a, b) => a.startUs - b.startUs).map((clip) => {
+            const asset = project.mediaAssets.find((a) => a.id === clip.assetId);
+            const gain = clip.gain ?? 1;
+            return (
+              <div
+                key={clip.id}
+                className={cx(
+                  "space-y-1 rounded-md px-2 py-1.5",
+                  clip.id === selectedClipId ? "bg-primary-soft" : "bg-surface-1",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedClip(clip.id)}
+                  className="flex w-full items-baseline gap-2 text-left"
+                  aria-label={`Select ${asset?.name ?? "audio clip"} at ${formatTimecode(clip.startUs, false)}`}
+                >
+                  <span className="min-w-0 flex-1 truncate text-2xs text-ink">{asset?.name ?? "Audio"}</span>
+                  <span className="font-mono text-[10px] tabular-nums text-ink-faint">
+                    {formatTimecode(clip.startUs, false)}
+                  </span>
+                </button>
+                <label className="flex items-center gap-2">
+                  <span className="sr-only">Volume of {asset?.name ?? "audio clip"}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={Math.round(gain * 100)}
+                    onChange={(e) => setClipGain(clip.id, Number(e.target.value) / 100)}
+                    className="h-6 min-w-0 flex-1 accent-[var(--track-audio)]"
+                  />
+                  <span className="w-10 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                    {gain === 0 ? "off" : `${Math.round(gain * 100)}%`}
+                  </span>
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </section>
   );
 }

@@ -1,15 +1,20 @@
 import type { EditorProject } from "../editor/model/types";
 import { findClip } from "../editor/timeline/TimelineEngine";
 
-export type WorkspaceTool = "media" | "text" | "captions" | "overlays" | "music";
+export type WorkspaceTool = "media" | "text" | "music";
+
+/** What the Text tool adds: a headline (at 0), a CTA (at the end), or plain
+ *  text (at the playhead, on a `text` lane). */
+export type TextKind = "headline" | "cta" | "text";
 
 export function selectionWorkspace(project: EditorProject, clipId: string | null): WorkspaceTool | null {
   const found = clipId ? findClip(project, clipId) : null;
   if (!found) return null;
-  if (found.track.type === "caption") return "captions";
-  if (["hook", "cta", "text"].includes(found.track.type)) return "text";
+  // Captions are a section of the Text tool (D-010), so every text-family
+  // lane, caption included, edits there.
+  if (["caption", "hook", "cta", "text"].includes(found.track.type)) return "text";
   if (found.track.type === "audio") return "music";
-  const asset = project.mediaAssets.find((a) => a.id === found.clip.assetId);
-  return asset?.type === "image" || found.track.id !== project.tracks.find((t) => t.type === "video")?.id
-    ? "overlays" : "media";
+  // Overlay clips (images, B-roll lanes) edit in Media too: overlays are
+  // imported media placed on a layer, not a separate library.
+  return "media";
 }

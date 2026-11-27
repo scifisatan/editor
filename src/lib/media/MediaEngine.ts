@@ -303,12 +303,28 @@ class MediaEngineImpl {
       this.readers.set(assetId, reader);
     }
 
+    // Never overwrite a cached key. The clone served for a time and the
+    // buffered frame later evicted for it routinely share a key, and two
+    // clips on one asset race for the same one. Replacing would orphan a
+    // bitmap the cache can no longer close (INV-RES-003), and closing the old
+    // entry instead could pull a frame out from under a render mid-paint.
+    // Whichever bitmap arrives second is unshared, so close that one.
     const bitmap = await reader.readAt(
       sourceTimeUs,
-      (tsUs, bmp) => this.frameCache.set(`${assetId}:${tsUs}`, bmp),
+      (tsUs, bmp) => {
+        const key = `${assetId}:${tsUs}`;
+        if (this.frameCache.has(key)) bmp.close();
+        else this.frameCache.set(key, bmp);
+      },
       (t) => this.decodeExactFrame(assetId, t),
     );
-    if (bitmap) this.frameCache.set(cacheKey, bitmap);
+    if (!bitmap) return null;
+    const raced = this.frameCache.get(cacheKey);
+    if (raced) {
+      bitmap.close();
+      return raced;
+    }
+    this.frameCache.set(cacheKey, bitmap);
     return bitmap;
   }
 

@@ -24,8 +24,16 @@ export class LruCache<V> {
     return this.map.has(key);
   }
 
+  /**
+   * Replacing a key disposes the previous value (unless it is the same
+   * object): silently dropping it leaked one native bitmap per collision.
+   */
   set(key: string, value: V): void {
-    if (this.map.has(key)) this.map.delete(key);
+    if (this.map.has(key)) {
+      const previous = this.map.get(key)!;
+      this.map.delete(key);
+      if (previous !== value) this.onEvict?.(previous);
+    }
     this.map.set(key, value);
     while (this.map.size > this.capacity) {
       const oldestKey = this.map.keys().next().value as string;

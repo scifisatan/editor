@@ -69,6 +69,9 @@ export default function EditorHeader() {
   const project = useEditorStore((s) => s.project);
   const renameProject = useEditorStore((s) => s.renameProject);
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
+  const aspectSheetOpen = useEditorStore((s) => s.mobileSheetPanel === "aspect");
+  const openMobileSheet = useEditorStore((s) => s.openMobileSheet);
+  const closeMobileSheet = useEditorStore((s) => s.closeMobileSheet);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
   const canUndo = useEditorStore((s) => s.past.length > 0);
@@ -116,18 +119,14 @@ export default function EditorHeader() {
         spellCheck={false}
       />
 
-      {/* Mobile aspect ratio button — cycles 9:16 -> 1:1 -> 16:9 on tap */}
+      {/* Mobile aspect ratio button. It opens the aspect sheet, which names
+          each format and where it is used; tap-to-cycle made the user guess
+          what the next tap would do, and left that sheet unreachable. */}
       <button
-        onClick={() => {
-          const next =
-            project.aspectRatio === "9:16"
-              ? "1:1"
-              : project.aspectRatio === "1:1"
-                ? "16:9"
-                : "9:16";
-          setAspectRatio(next);
-        }}
-        aria-label={`Aspect ratio: ${project.aspectRatio}. Tap to switch.`}
+        onClick={() => (aspectSheetOpen ? closeMobileSheet() : openMobileSheet("aspect"))}
+        aria-label={`Aspect ratio: ${project.aspectRatio}. Change aspect ratio.`}
+        aria-haspopup="dialog"
+        aria-expanded={aspectSheetOpen}
         className="flex sm:hidden h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2 px-1.5 text-2xs font-medium text-ink transition-colors hover:bg-surface-3 active:bg-surface-4"
       >
         {project.aspectRatio === "9:16" ? (

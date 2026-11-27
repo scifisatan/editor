@@ -7,7 +7,7 @@ import AudioClipInspector from "./panels/AudioClipInspector";
 import FilterSection from "./panels/FilterSection";
 import { OverlayCard } from "./panels/OverlayEditor";
 import { Button, Field, NumberInput } from "@/components/ui";
-import { IconFilm, IconMegaphone, IconSpark, IconTrash } from "@/components/icons";
+import { IconFilm, IconMegaphone, IconSpark, IconTrash, IconType, IconVolume, IconVolumeMute } from "@/components/icons";
 
 /** Controls for an explicitly matched selection inside the working panel. */
 export default function InspectorContent() {
@@ -15,6 +15,7 @@ export default function InspectorContent() {
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const trimClip = useEditorStore((s) => s.trimClip);
   const deleteClipById = useEditorStore((s) => s.deleteClipById);
+  const setClipGain = useEditorStore((s) => s.setClipGain);
 
   const found = selectedClipId ? findClip(project, selectedClipId) : null;
 
@@ -26,6 +27,15 @@ export default function InspectorContent() {
       case "caption":
         return <CaptionInspector clipId={clip.id} />;
       case "text":
+        return (
+          <OverlayCard
+            clip={clip}
+            title="Text on timeline"
+            icon={<IconType size={13} />}
+            tone="var(--track-text)"
+            colorMode="text"
+          />
+        );
       case "hook":
         return (
           <OverlayCard
@@ -89,6 +99,41 @@ export default function InspectorContent() {
                 />
               </Field>
             </div>
+
+            {/* A video overlay brings its own sound, which plays under the
+                main video's. Without a level here the only way to quiet a
+                B-roll clip was the lane's mute, which silences every clip on it. */}
+            {asset?.metadata.hasAudio && (
+              <div className="space-y-1.5">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xs font-medium uppercase tracking-[0.07em] text-ink-faint">Volume</span>
+                  <span className="font-mono text-2xs tabular-nums text-ink-muted">
+                    {(clip.gain ?? 1) === 0 ? "muted" : `${Math.round((clip.gain ?? 1) * 100)}%`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setClipGain(clip.id, (clip.gain ?? 1) === 0 ? 1 : 0)}
+                    aria-label={(clip.gain ?? 1) === 0 ? "Unmute clip" : "Mute clip"}
+                    aria-pressed={(clip.gain ?? 1) === 0}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface-3 text-ink-muted hover:text-ink"
+                  >
+                    {(clip.gain ?? 1) === 0 ? <IconVolumeMute size={14} /> : <IconVolume size={14} />}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={Math.round((clip.gain ?? 1) * 100)}
+                    onChange={(e) => setClipGain(clip.id, Number(e.target.value) / 100)}
+                    aria-label="Clip volume"
+                    className="h-6 min-w-0 flex-1 accent-primary"
+                  />
+                </div>
+              </div>
+            )}
 
             <FilterSection clipId={clip.id} />
 

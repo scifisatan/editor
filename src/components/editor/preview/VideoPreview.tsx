@@ -33,6 +33,18 @@ import {
  * Space/K, and the timeline — the old hover play overlay is gone because it
  * fought the selection affordance.
  */
+/**
+ * The playhead readout, isolated in its own component on purpose: it is the
+ * only thing on this surface that changes every playback frame. While it
+ * lived in VideoPreview, the whole stage — transport, overlays and the
+ * TransformGizmo beneath it — re-rendered at 60fps during playback, stealing
+ * main-thread time from frame decode and compositing.
+ */
+function PlayheadSeconds({ className }: { className?: string }) {
+  const seconds = useEditorStore((s) => (s.playheadUs / 1e6).toFixed(2));
+  return <span className={className}>{seconds}</span>;
+}
+
 export default function VideoPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -40,7 +52,6 @@ export default function VideoPreview() {
   /** True while the frame on screen is stale because nothing could decode. */
   const [awaitingMedia, setAwaitingMedia] = useState(false);
   const project = useEditorStore((s) => s.project);
-  const playhead = useEditorStore((s) => s.playheadUs);
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const loopPlayback = useEditorStore((s) => s.loopPlayback);
   const toggleLoop = useEditorStore((s) => s.toggleLoop);
@@ -275,7 +286,7 @@ export default function VideoPreview() {
           {!isEmpty && (
             <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-between sm:hidden">
               <span className="rounded-md bg-black/70 px-2 py-0.5 font-mono text-[11px] tabular-nums text-white/90 shadow-sm backdrop-blur-xs">
-                <span className="font-semibold text-primary">{(playhead / 1e6).toFixed(2)}</span>
+                <PlayheadSeconds className="font-semibold text-primary" />
                 <span className="text-white/60"> / {(durationUs / 1e6).toFixed(2)}s</span>
               </span>
               {isPlaying && (
@@ -353,7 +364,7 @@ export default function VideoPreview() {
         <div className="mx-1.5 h-5 w-px bg-line-subtle" />
 
         <span className="pr-2 font-mono text-xs tabular-nums">
-          <span className="text-ink">{(playhead / 1e6).toFixed(2)}</span>
+          <PlayheadSeconds className="text-ink" />
           <span className="text-ink-faint"> / {(durationUs / 1e6).toFixed(2)}s</span>
         </span>
       </div>

@@ -2,19 +2,17 @@ import { useEditorStore } from "@/lib/stores/editorStore";
 import { selectionWorkspace } from "@/lib/stores/workspace";
 import type { WorkspaceTool } from "@/lib/stores/workspace";
 import { findClip } from "@/lib/editor/timeline/TimelineEngine";
-import { IconFilm, IconType, IconCaptions, IconLayers, IconMusic } from "@/components/icons";
+import { IconFilm, IconType, IconMusic } from "@/components/icons";
 import { Button, cx } from "@/components/ui";
 import MediaPanel from "./panels/MediaPanel";
 import TextPanel from "./panels/TextPanel";
-import CaptionPanel from "./panels/CaptionPanel";
+import CaptionSection from "./panels/CaptionPanel";
 import InspectorContent from "./InspectorContent";
 import { MobileAspectPanel, MobileFilterPanel, MobileTimingPanel, MobileVolumePanel } from "./mobile/MobilePanels";
 
 export const WORKSPACE_TOOLS = [
   { value: "media", label: "Media", Icon: IconFilm },
   { value: "text", label: "Text", Icon: IconType },
-  { value: "captions", label: "Captions", Icon: IconCaptions },
-  { value: "overlays", label: "Overlays", Icon: IconLayers },
   { value: "music", label: "Music", Icon: IconMusic },
 ] as const;
 
@@ -29,7 +27,7 @@ export function ToolNavigation({ mobile = false }: { mobile?: boolean }) {
   const openSheet = useEditorStore((s) => s.openMobileSheet);
   const closeSheet = useEditorStore((s) => s.closeMobileSheet);
   return (
-    <nav aria-label="Editor tools" className={cx("flex shrink-0 gap-1 bg-surface-1 p-1", mobile ? "pb-safe justify-around border-t border-line-subtle" : "w-20 flex-col border-r border-line-subtle py-3")}>
+    <nav aria-label="Editor tools" className={cx("flex shrink-0 gap-1 bg-surface-1 p-1", mobile ? "pb-safe justify-around border-t border-line-subtle" : "w-20 flex-col overflow-y-auto border-r border-line-subtle py-3")}>
       {WORKSPACE_TOOLS.map(({ value, label, Icon }) => {
         // On mobile `activeTool` outlives the sheet, so highlighting it alone
         // lit up a tool whose panel was closed. Lit means "open right now".
@@ -60,9 +58,12 @@ export default function Workspace({ mobile }: { mobile: boolean }) {
   const utility = mobile && sheet !== null && sheet !== "workspace" ? sheet : null;
   const content: Record<WorkspaceTool, React.ReactNode> = {
     media: <MediaPanel />,
-    text: <TextPanel kind={textKind} onKindChange={setTextKind} />,
-    captions: <CaptionPanel />,
-    overlays: <MediaPanel mode="overlays" />,
+    text: (
+      <div className="space-y-6">
+        <TextPanel kind={textKind} onKindChange={setTextKind} />
+        <CaptionSection />
+      </div>
+    ),
     music: <MediaPanel mode="music" />,
   };
   return (
@@ -79,7 +80,7 @@ export default function Workspace({ mobile }: { mobile: boolean }) {
       )}
       {WORKSPACE_TOOLS.map(({ value }) => (
         <div key={value} hidden={!!utility || value !== active} inert={!!utility || value !== active} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
-          {target === value && ["media", "overlays", "music"].includes(value) && <div className="mb-4"><InspectorContent /></div>}
+          {target === value && ["media", "music"].includes(value) && <div className="mb-4"><InspectorContent /></div>}
           {content[value]}
         </div>
       ))}

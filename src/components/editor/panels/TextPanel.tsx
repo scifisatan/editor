@@ -6,7 +6,9 @@ import { Button, Field, PanelHeader, Select, TextArea, TextInput } from "@/compo
 import { IconMegaphone, IconSpark, IconType } from "@/components/icons";
 import { OverlayCard, SuggestionButton } from "./OverlayEditor";
 
-export type TextKind = "headline" | "cta";
+import type { TextKind } from "@/lib/stores/workspace";
+
+export type { TextKind };
 const GOALS = [
   ["follow", "Follow"],
   ["purchase", "Purchase"],
@@ -39,11 +41,13 @@ export default function TextPanel({
   const [suggestions, setSuggestions] = useState<Record<TextKind, string[]>>({
     headline: [],
     cta: [],
+    text: [],
   });
   const [loading, setLoading] = useState(false);
   const project = useEditorStore((s) => s.project);
   const addHook = useEditorStore((s) => s.addHook);
   const addCta = useEditorStore((s) => s.addCta);
+  const addPlainText = useEditorStore((s) => s.addText);
   const generateHooks = useEditorStore((s) => s.generateHooks);
   const generateCTAs = useEditorStore((s) => s.generateCTAs);
 
@@ -53,8 +57,10 @@ export default function TextPanel({
     if (kind === "headline") {
       addHook(text);
       playbackController.seekTo(0);
-    } else {
+    } else if (kind === "cta") {
       addCta(text);
+    } else {
+      addPlainText(text);
     }
     setDraft("");
   }
@@ -64,7 +70,7 @@ export default function TextPanel({
       <PanelHeader
         icon={<IconType size={15} />}
         title="Text"
-        description="Write a headline or a clear call to action, then adjust it on your video."
+        description="Write a headline, a call to action or plain text, or generate captions below."
       />
       <section className="space-y-3">
         <Field label="Your text">
@@ -84,19 +90,24 @@ export default function TextPanel({
           >
             <option value="headline">Headline</option>
             <option value="cta">CTA</option>
+            <option value="text">Text</option>
           </Select>
         </Field>
         <p className="text-xs leading-relaxed text-ink-muted">
           {kind === "headline"
             ? "Starts at 0 seconds and lasts 3 seconds."
-            : "Lasts 3 seconds, starting near the timeline’s end (at 0 for timelines under 3 seconds)."}
+            : kind === "cta"
+              ? "Lasts 3 seconds, starting near the timeline’s end (at 0 for timelines under 3 seconds)."
+              : "Starts at the playhead and lasts 3 seconds."}
         </p>
         <Button variant="brand" size="lg" block disabled={!draft.trim()} onClick={addText}>
-          {kind === "headline" ? "Add headline" : "Add CTA"}
+          {kind === "headline" ? "Add headline" : kind === "cta" ? "Add CTA" : "Add text"}
         </Button>
       </section>
 
-      <details className="rounded-lg border border-line p-3">
+      {/* Suggestions are written for a hook or a CTA; plain text has no goal
+          to suggest toward. */}
+      {kind !== "text" && <details className="rounded-lg border border-line p-3">
         <summary className="cursor-pointer py-2 font-medium">Suggestions · demo</summary>
         <div className="mt-3 space-y-3">
           <p className="text-xs leading-relaxed text-ink-muted">
@@ -152,7 +163,7 @@ export default function TextPanel({
             <SuggestionButton key={index} text={text} onClick={() => setDraft(text)} />
           ))}
         </div>
-      </details>
+      </details>}
 
       {project.tracks
         .filter((track) => track.type === "hook" || track.type === "cta" || track.type === "text")

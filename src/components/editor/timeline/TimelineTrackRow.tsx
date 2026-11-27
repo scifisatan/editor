@@ -19,7 +19,7 @@ import {
   resolveSnap,
   snapThresholdUs,
 } from "@/lib/editor/timeline/TimelineSnapping";
-import { COLLAPSED_TRACK_HEIGHT, TRACK_HEIGHTS, TRACK_THEME } from "./trackTheme";
+import { TRACK_HEIGHTS, TRACK_THEME, laneHeight } from "./trackTheme";
 import ClipTransitionControl from "./ClipTransitionControl";
 import { dragEnded } from "@/lib/telemetry";
 import { cx } from "@/components/ui";
@@ -71,8 +71,11 @@ export default function TimelineTrackRow({
   selectedClipIds,
   onSelectClip,
   onToggleSelectClip,
+  isMain = false,
 }: {
   track: TimelineTrack;
+  /** The base visual lane — drawn taller. See MAIN_VIDEO_TRACK_HEIGHT. */
+  isMain?: boolean;
   pxPerUs: number;
   widthUs: number;
   selectedClipIds: string[];
@@ -88,7 +91,7 @@ export default function TimelineTrackRow({
   const dragRef = useRef<DragState | null>(null);
 
   const collapsed = useEditorStore((s) => s.collapsedTrackIds.includes(track.id));
-  const height = collapsed ? COLLAPSED_TRACK_HEIGHT : TRACK_HEIGHTS[track.type];
+  const height = laneHeight(track.type, { main: isMain, collapsed });
   const theme = TRACK_THEME[track.type];
   const dropTargetTrackId = useEditorStore((s) => s.dropTargetTrackId);
   const timelineDragPreview = useEditorStore((s) => s.timelineDragPreview);

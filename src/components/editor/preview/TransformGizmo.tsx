@@ -35,7 +35,9 @@ const HANDLE = 12; // corner handle size, px
 
 export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
   const project = useEditorStore((s) => s.project);
-  const playheadUs = useEditorStore((s) => s.playheadUs);
+  // The gizmo is hidden during playback, so freeze the playhead it sees while
+  // playing — otherwise it re-renders every frame for nothing.
+  const playheadUs = useEditorStore((s) => (s.isPlaying ? -1 : s.playheadUs));
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);

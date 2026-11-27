@@ -61,3 +61,26 @@ export function anchoredScrollLeft(
   // where the view is.
   return Math.max(0, shifted);
 }
+
+/**
+ * Zoom bounds, in px per second. The floor used to be 12, which made "fit"
+ * impossible for anything longer than ~75s on a laptop-width timeline: a
+ * three-minute clip could never be seen whole, so every edit started with
+ * horizontal hunting. 2px/s fits ten minutes into 1200px.
+ */
+export const ZOOM_MIN_PX_PER_SEC = 2;
+export const ZOOM_MAX_PX_PER_SEC = 300;
+
+export function clampZoom(pxPerSec: number): number {
+  return Math.min(ZOOM_MAX_PX_PER_SEC, Math.max(ZOOM_MIN_PX_PER_SEC, pxPerSec));
+}
+
+/**
+ * The scale that shows the whole project in `lanesWidthPx` (the timeline's
+ * width minus its gutter), with `marginPx` of air after the last clip so the
+ * end reads as an end rather than a crop. Null when there is nothing to fit.
+ */
+export function fitZoom(durationUs: number, lanesWidthPx: number, marginPx = 32): number | null {
+  if (durationUs <= 0 || lanesWidthPx <= marginPx) return null;
+  return clampZoom((lanesWidthPx - marginPx) / (durationUs / 1_000_000));
+}

@@ -626,6 +626,33 @@ describe("CTA placement", () => {
   });
 });
 
+describe("plain text placement", () => {
+  // Symptom: the `text` lane existed in the model, renderer and timeline, but
+  // no action could create one, so "Text" was a type users could never get.
+  it("adds plain text at the playhead on a text lane, separate from hooks and CTAs", () => {
+    useEditorStore.getState()._setPlayhead(1_500_000);
+    useEditorStore.getState().addText("Wait for it");
+    const textTrack = currentProject().tracks.find((t) => t.type === "text")!;
+    expect(textTrack.clips).toHaveLength(1);
+    const clip = textTrack.clips[0];
+    expect(clip.startUs).toBe(1_500_000);
+    expect(clip.durationUs).toBe(3_000_000);
+    expect(clip.overlay?.text).toBe("Wait for it");
+    expect(currentProject().tracks.some((t) => t.type === "hook" && t.clips.length > 0)).toBe(false);
+  });
+
+  it("selecting a plain text clip routes to the Text tool, and adding it is undoable", () => {
+    useEditorStore.getState().addText("Note");
+    const clip = currentProject().tracks.find((t) => t.type === "text")!.clips[0];
+    useEditorStore.getState().setSelectedClip(clip.id);
+    useEditorStore.getState().openMobileSheet("inspector");
+    expect(useEditorStore.getState().activeTool).toBe("text");
+    useEditorStore.getState().setSelectedClip(null);
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks.find((t) => t.type === "text")?.clips ?? []).toHaveLength(0);
+  });
+});
+
 describe("audio asset routing", () => {
   it("adds AUDIO assets to the audio track, not the video track", () => {
     const project = currentProject();
@@ -1159,7 +1186,7 @@ describe("working panel navigation — INV-UI-001", () => {
     const project = before.project;
     const past = before.past;
     const future = before.future;
-    for (const tool of ["media", "text", "captions", "overlays", "music"] as const) {
+    for (const tool of ["media", "text", "music"] as const) {
       store.setActiveTool(tool);
       store.toggleWorkspace();
       store.toggleWorkspace();
@@ -1186,14 +1213,162 @@ describe("working panel navigation — INV-UI-001", () => {
     });
     store.openMobileSheet("hooks");
     expect(useEditorStore.getState().textKind).toBe("headline");
-    store.openMobileSheet("captions");
-    expect(useEditorStore.getState().activeTool).toBe("captions");
+    store.openMobileSheet("music");
+    expect(useEditorStore.getState().activeTool).toBe("music");
     store.openMobileSheet("inspector");
     expect(useEditorStore.getState().activeTool).toBe("text");
     store.openMobileSheet("volume");
     expect(useEditorStore.getState().mobileSheetPanel).toBe("volume");
+    // The header's aspect button opens this sheet; nothing else reaches it.
+    store.openMobileSheet("aspect");
+    expect(useEditorStore.getState().mobileSheetPanel).toBe("aspect");
     store.closeMobileSheet();
     expect(useEditorStore.getState().activeTool).toBe("text");
     expect(useEditorStore.getState().selectedClipId).toBe(hook.id);
+  });
+});
+
+describe("captions live in the Text tool (D-010)", () => {
+  // Symptom guarded: a separate Captions tool cost a slot in the phone's only
+  // nav row; selecting a caption, or generating them, must land in Text.
+  it("selecting a caption clip opens the Text tool", () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: currentProject().tracks.map((t) =>
+        t.type === "caption"
+          ? { ...t, clips: [{ id: "cap-1", startUs: 0, durationUs: 1_000_000, caption: { text: "hi", words: [] } }] }
+          : t,
+      ),
+    });
+    useEditorStore.getState().setActiveTool("media");
+    useEditorStore.getState().setSelectedClip("cap-1");
+    useEditorStore.getState().openMobileSheet("inspector");
+    expect(useEditorStore.getState().activeTool).toBe("text");
+  });
+
+  it("generating captions shows them in the Text tool with nothing selected", async () => {
+    useEditorStore.getState().setActiveTool("media");
+    useEditorStore.getState().setSelectedClip("v1");
+    await useEditorStore.getState().generateCaptions("auto");
+    const state = useEditorStore.getState();
+    expect(state.project.tracks.find((t) => t.type === "caption")!.clips.length).toBeGreaterThan(0);
+    expect(state.activeTool).toBe("text");
+    expect(state.selectedClipId).toBeNull();
+  });
+});
+
+describe("media placement says where it lands (U3)", () => {
+  const asset = (id: string, type: "video" | "image"): MediaAsset => ({
+    id,
+    name: id,
+    type,
+    mimeType: type === "video" ? "video/mp4" : "image/png",
+    sizeBytes: 1,
+    metadata: { durationUs: type === "video" ? 2_000_000 : 0, hasAudio: type === "video" },
+  });
+  const file = (name: string, type = "video/mp4") =>
+    new File([new Uint8Array([1])], name, { type });
+
+  function withAssets(...assets: MediaAsset[]) {
+    // "asset-1" is the main clip the shared fixture already has on the timeline.
+    useEditorStore.getState().replaceProject({ ...currentProject(), mediaAssets: [asset("asset-1", "video"), ...assets] });
+  }
+
+  it("puts an overlay on its own new layer at the playhead, not on the main video", () => {
+    withAssets(asset("broll", "video"));
+    useEditorStore.getState()._setPlayhead(2_000_000);
+
+    useEditorStore.getState().addOverlayAtPlayhead("broll");
+
+    const lanes = currentProject().tracks.filter((t) => t.type === "video");
+    expect(lanes).toHaveLength(2);
+    expect(lanes[0].clips.map((c) => c.assetId)).toEqual(["asset-1"]);
+    expect(lanes[1].clips).toHaveLength(1);
+    expect(lanes[1].clips[0]).toMatchObject({ assetId: "broll", startUs: 2_000_000 });
+  });
+
+  it("editing an overlay clip opens Media — there is no separate Overlays tool", () => {
+    withAssets(asset("broll", "video"), asset("logo", "image"));
+    useEditorStore.getState().addOverlayAtPlayhead("broll");
+    useEditorStore.getState().addOverlayAtPlayhead("logo");
+    const overlays = currentProject().tracks.filter((t) => t.type === "video").slice(1).flatMap((t) => t.clips);
+    expect(overlays.length).toBeGreaterThanOrEqual(2);
+    for (const clip of overlays) {
+      useEditorStore.getState().setActiveTool("music");
+      useEditorStore.getState().setSelectedClip(clip.id);
+      useEditorStore.getState().openMobileSheet("inspector");
+      expect(useEditorStore.getState().activeTool).toBe("media");
+    }
+  });
+
+  it("undoes an overlay as one step, taking its layer with it", () => {
+    withAssets(asset("broll", "video"));
+    useEditorStore.getState()._setPlayhead(1_000_000);
+    const lanesBefore = currentProject().tracks.length;
+
+    useEditorStore.getState().addOverlayAtPlayhead("broll");
+    useEditorStore.getState().undo();
+
+    expect(currentProject().tracks).toHaveLength(lanesBefore);
+  });
+
+  it("drops an image overlay at the playhead, not back at 0s", () => {
+    withAssets(asset("sticker", "image"));
+    useEditorStore.getState()._setPlayhead(1_500_000);
+
+    useEditorStore.getState().addAssetToTimeline("sticker");
+
+    const placed = currentProject()
+      .tracks.flatMap((t) => t.clips)
+      .find((c) => c.assetId === "sticker");
+    expect(placed?.startUs).toBe(1_500_000);
+  });
+
+  it("first-use 'Add your main video' imports and places on the main lane in one undo step", async () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: currentProject().tracks.map((t) => (t.type === "video" ? { ...t, clips: [] } : t)),
+    });
+
+    await useEditorStore.getState().addMainVideo([file("a.mp4"), file("b.mp4")]);
+
+    const lanes = currentProject().tracks.filter((t) => t.type === "video");
+    expect(lanes).toHaveLength(1);
+    expect(lanes[0].clips.map((c) => c.startUs)).toEqual([0, 1e6]);
+    expect(useEditorStore.getState().selectedClipId).toBe(lanes[0].clips[0].id);
+
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks.find((t) => t.type === "video")!.clips).toHaveLength(0);
+    // The files stay in the library: undo removes the placement, not the import.
+    expect(currentProject().mediaAssets.map((a) => a.id)).toEqual(expect.arrayContaining(["asset-a.mp4", "asset-b.mp4"]));
+  });
+
+  it("a later main video continues the sequence instead of landing under the playhead", async () => {
+    useEditorStore.getState()._setPlayhead(1_000_000);
+
+    await useEditorStore.getState().addMainVideo([file("next.mp4")]);
+
+    const main = currentProject().tracks.find((t) => t.type === "video")!;
+    expect(main.clips.find((c) => c.assetId === "asset-next.mp4")?.startUs).toBe(5_000_000);
+  });
+
+  it("leaves non-video files in the library only", async () => {
+    const before = currentProject().tracks.flatMap((t) => t.clips).length;
+
+    await useEditorStore.getState().addMainVideo([file("song.mp3", "audio/mpeg")]);
+
+    expect(currentProject().tracks.flatMap((t) => t.clips)).toHaveLength(before);
+  });
+});
+
+describe("a volume drag is one undo step (INV-HIST-003)", () => {
+  it("collapses a slider's stream of gain changes into a single history entry", () => {
+    const depth = () => useEditorStore.getState().past.length;
+    const before = depth();
+    for (let i = 0; i <= 20; i++) useEditorStore.getState().setClipGain("v1", i / 10);
+
+    expect(depth()).toBe(before + 1);
+    useEditorStore.getState().undo();
+    expect(currentProject().tracks.flatMap((t) => t.clips).find((c) => c.id === "v1")?.gain).toBeUndefined();
   });
 });

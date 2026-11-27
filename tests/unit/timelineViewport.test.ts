@@ -7,7 +7,11 @@
 import { describe, expect, it } from "vitest";
 import {
   anchoredScrollLeft,
+  clampZoom,
+  fitZoom,
   timeAtViewportPx,
+  ZOOM_MAX_PX_PER_SEC,
+  ZOOM_MIN_PX_PER_SEC,
 } from "@/lib/editor/timeline/TimelineViewport";
 
 /** 60 px/s, expressed the way the timeline stores it. */
@@ -115,5 +119,28 @@ describe("anchoredScrollLeft", () => {
         toPxPerUs: PX_PER_US / 8,
       }),
     ).toBe(0);
+  });
+});
+
+describe("fit shows the whole edit without horizontal hunting", () => {
+  it("fits a three-minute video into a laptop-width timeline", () => {
+    const z = fitZoom(182_580_000, 1100)!;
+    // Whole project, plus the end margin, inside the lanes.
+    expect(182.58 * z + 32).toBeLessThanOrEqual(1100);
+    expect(182.58 * z + 32).toBeGreaterThan(1099);
+  });
+
+  it("does not zoom past the maximum on a very short clip", () => {
+    expect(fitZoom(200_000, 1100)).toBe(ZOOM_MAX_PX_PER_SEC);
+  });
+
+  it("returns null for an empty project or a zero-width timeline", () => {
+    expect(fitZoom(0, 1100)).toBeNull();
+    expect(fitZoom(5_000_000, 0)).toBeNull();
+  });
+
+  it("clamps to the documented bounds", () => {
+    expect(clampZoom(0.1)).toBe(ZOOM_MIN_PX_PER_SEC);
+    expect(clampZoom(10_000)).toBe(ZOOM_MAX_PX_PER_SEC);
   });
 });

@@ -85,7 +85,9 @@ interface TrimDragState {
 
 export default function MobileScrubber() {
   const project = useEditorStore((s) => s.project);
-  const playheadUs = useEditorStore((s) => s.playheadUs);
+  // No `playheadUs` subscription: it changes every playback frame and would
+  // re-render every clip in the strip at 60fps. The needle and readout below
+  // subscribe on their own; auto-follow uses a direct store subscription.
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
@@ -181,15 +183,17 @@ export default function MobileScrubber() {
 
   // Auto-follow playhead during playback
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || isScrubbingRuler.current || trimDragRef.current) return;
-    const x = (playheadUs / 1e6) * pxPerSec;
-    if (isPlaying) {
+    return useEditorStore.subscribe((state, prev) => {
+      if (!state.isPlaying) return;
+      if (state.playheadUs === prev.playheadUs && state.isPlaying === prev.isPlaying) return;
+      const el = scrollRef.current;
+      if (!el || isScrubbingRuler.current || trimDragRef.current) return;
+      const x = (state.playheadUs / 1e6) * pxPerSec;
       if (x < el.scrollLeft + 24 || x > el.scrollLeft + el.clientWidth * 0.62) {
         el.scrollLeft = Math.max(0, x - el.clientWidth * 0.45);
       }
-    }
-  }, [playheadUs, isPlaying, pxPerSec]);
+    });
+  }, [pxPerSec]);
 
   /* ------------------------------------------------- pinch zoom + anchor */
 
@@ -534,13 +538,15 @@ export default function MobileScrubber() {
   };
 
   const contentWidth = Math.max(durationSec * pxPerSec + TAIL_PAD, (viewportW || 320) + 60);
-  const playheadX = (playheadUs / 1e6) * pxPerSec;
   const seconds = Math.floor(durationSec);
   const showLabels = pxPerSec >= 36;
   const scrubberHeight = Math.min(185, Math.max(80, totalH));
 
   return (
-    <div className="relative flex select-none flex-col">
+    // `isolate`: the playhead and handles use z-40 to sit above clips. Without
+    // a stacking context of its own that z-40 competed with the mobile sheet's
+    // z-40 at the root, and won by DOM order — the playhead drew over sheets.
+    <div className="relative isolate flex select-none flex-col">
       {/* Top Scrubber Toolbar: Snapping toggle · Play · Timecode.
           Play lives here, not in a dock: this row is always present on
           mobile, with or without a selection, so playback is never lost.
@@ -591,7 +597,7 @@ export default function MobileScrubber() {
 
         <div className="flex items-center gap-2">
           <span className="font-mono text-[10px] tabular-nums text-ink-muted">
-            <span className="text-ink font-semibold">{(playheadUs / 1e6).toFixed(2)}s</span>
+            <PlayheadReadout />
             <span className="text-ink-faint"> / {(durationUs / 1e6).toFixed(1)}s</span>
           </span>
         </div>
@@ -793,10 +799,7 @@ export default function MobileScrubber() {
           )}
 
           {/* Playhead */}
-          <div
-            className="pointer-events-none absolute top-0 bottom-0 z-40 w-5 -translate-x-1/2 flex justify-center"
-            style={{ left: playheadX }}
-          >
+          <PlayheadNeedle pxPerSec={pxPerSec}>
             {/* Center needle line (transparent to pointer events) */}
             <span
               aria-hidden
@@ -812,11 +815,32 @@ export default function MobileScrubber() {
               onPointerUp={onRulerPointerUp}
               onPointerCancel={onRulerPointerUp}
             />
-          </div>
+          </PlayheadNeedle>
         </div>
       </div>
     </div>
   );
+}
+
+/**
+ * The parts of the scrubber that move every playback frame, split out so
+ * only they re-render — not the clips, filmstrips and waveforms around them.
+ */
+function PlayheadNeedle({ pxPerSec, children }: { pxPerSec: number; children: React.ReactNode }) {
+  const playheadUs = useEditorStore((s) => s.playheadUs);
+  return (
+    <div
+      className="pointer-events-none absolute top-0 bottom-0 z-40 w-5 -translate-x-1/2 flex justify-center"
+      style={{ left: (playheadUs / 1e6) * pxPerSec }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function PlayheadReadout() {
+  const seconds = useEditorStore((s) => (s.playheadUs / 1e6).toFixed(2));
+  return <span className="text-ink font-semibold">{seconds}s</span>;
 }
 
 /** Mini canvas waveform for mobile audio clips */

@@ -73,6 +73,20 @@ export const TRACK_THEME: Record<TrackType, TrackTheme> = {
   },
 };
 
+/**
+ * The main video lane (the base visual lane: bottom of the composite) is the
+ * spine of a short-form edit, so it gets more height than its siblings —
+ * enough for filmstrip frames to read — while overlay lanes keep 56.
+ */
+export const MAIN_VIDEO_TRACK_HEIGHT = 68;
+
+/** One height rule shared by the gutter cell and the lane row, so the two
+ *  can never disagree (they are siblings in one flex row). */
+export function laneHeight(type: TrackType, opts: { main: boolean; collapsed: boolean }): number {
+  if (opts.collapsed) return COLLAPSED_TRACK_HEIGHT;
+  return opts.main && type === "video" ? MAIN_VIDEO_TRACK_HEIGHT : TRACK_HEIGHTS[type];
+}
+
 export const TRACK_HEIGHTS: Record<TrackType, number> = {
   video: 56,
   caption: 36,

@@ -109,6 +109,30 @@ viewport changes. Separate desktop/mobile panel trees would duplicate drafts or
 require lifting every panel's local state. Legacy mobile creator requests map to
 the canonical tool; utility sheets keep their own presentation route.
 
+### D-009 · Four tools: Overlays folded into Media (2026-11-27)
+**Status:** active · **Invariant:** `INV-UI-001`
+
+The Overlays tool was `MediaPanel` on the same library with audio hidden and
+each card cut to "Add overlay here". Media already offered "Overlay here" on
+every video card and only "Add overlay here" on images, so Overlays added no
+capability. It cost a fifth slot in the phone's only nav row and implied a
+second library that did not exist. Overlay clips (images, non-main video
+lanes) now route to Media, which shows their inspector. Do not reintroduce a
+filtered copy of the library as a tool; Music stays because adding audio is a
+distinct task with its own controls.
+
+### D-010 · Captions are a section of the Text tool (2026-11-27)
+**Status:** active · **Invariants:** `INV-UI-001`, `INV-CAPTION-001`
+
+Three tools: Media, Text, Music. The Captions tool became a "Captions" section
+at the bottom of Text: generate button, collapsed transcript, the selected
+segment's editor (scrolled into view on selection), and the "All captions"
+style settings. Caption clips route to Text; `generateCaptions` opens Text.
+This is a UI merge only. Caption clips keep their own model — clip-relative
+word timings driving highlight animation, one shared style — and are not
+text overlays. A future "Convert to text" per segment would be one-way: the
+line loses word highlights and stops following the shared style.
+
 ## Surprise ledger
 
 Format: **S-nnn · what surprised you · what is actually true · where it is now
@@ -240,9 +264,15 @@ links. A clean sequential npm ci restored this checkout without lockfile changes
 ### S-012 · Seeding the browser without a control plane, and the hidden-pane trap
 
 Until `window.reelcut` exists (`PLAN-P0-4`), the dev server lets you reach the
-real store from page JS: `const { useEditorStore } = await
-import('/src/lib/stores/editorStore.ts')`, then call public actions
-(`importFiles`, `addAssetToTimeline`, `setSelectedClip`). A synthetic clip can be
+real store from page JS, then call public actions
+(`importFiles`, `addMainVideo`, `setSelectedClip`). **Import the URL the app
+actually loaded**, not the bare path: once HMR has touched the store, Vite
+serves the app `editorStore.ts?t=<timestamp>` (even after a full reload), and a
+bare `import('/src/lib/stores/editorStore.ts')` creates a second, empty store
+that the UI never reads. Use `performance.getEntriesByType('resource')` and
+import the entry containing `/src/lib/stores/editorStore.ts` — the first one
+listed. Also: an HMR edit to `Editor.tsx` did not re-register its `window`
+keydown listener; reload before testing shortcut changes. A synthetic clip can be
 made in-page with `canvas.captureStream()` + `MediaRecorder` — no binary fixture.
 Trap: when the browser pane is hidden, `requestAnimationFrame` never fires, so a
 rAF-driven recorder hangs forever. Drive the canvas with `setInterval` and stop
@@ -258,3 +288,22 @@ that is the part that stops the decision being re-litigated.
 **Surprise:** the repo told you something false, or the truth took more than
 two tool calls to find. Record what is actually true and where it now lives.
 Do not record things a `grep` would have answered.
+
+### S-013 · Two "dead" things were bugs from a cleanup, not leftovers
+`MobileAspectPanel` and the `text` track type looked like dead code: nothing
+opened the `"aspect"` sheet and nothing created a `text` lane. Both were
+regressions. Commit cb9191f removed the dock's Aspect button as a duplicate of
+the header's, but the header's phone button only cycled ratios, so the sheet
+became unreachable; it now opens the sheet. The `text` lane was rendered,
+themed and routed everywhere but had no creator (and the inspector labelled it
+"Hook"); the Text tool now adds plain text at the playhead via `addText`.
+Before deleting an unreachable path, check `git log -S` for the commit that
+orphaned it.
+
+### S-014 · After HMR, `import("/src/lib/stores/editorStore.ts")` is a different store
+In the browser, a dynamic import of the store's plain URL returns a fresh module
+instance once Vite has hot-updated it; the app keeps using the `?t=<timestamp>`
+copy, even across a full reload. Reading or driving the plain-URL copy shows an
+empty project and moves nothing on screen. Find the live URL with
+`performance.getEntriesByType("resource")` filtered to `stores/editorStore` and
+import the `?t=` one.

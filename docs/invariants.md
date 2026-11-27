@@ -222,12 +222,19 @@ somewhere else, that copy is a bug: replace it with the ID.
   Adding it in preview closes bitmaps the cache still holds → blank frames.
 
 ### INV-RES-003 — Explicit release of decoder resources
-- **Tier:** review ⚠️ · **Owner:** `lib/media/MediaEngine.ts`, `FrameCache.ts`,
-  `export.worker.ts`
-- **Enforced by:** —
+- **Tier:** review ⚠️ (LRU part: unit) · **Owner:** `lib/media/MediaEngine.ts`,
+  `FrameCache.ts`, `export.worker.ts`
+- **Enforced by:** `tests/unit/frameCache.test.ts` (LRU replace + eviction);
+  the rest is review
 - **Statement:** `VideoSample.close()`, LRU eviction, decoder iterator teardown,
-  and worker termination are all explicit. Nothing relies on GC.
-- **Symptom:** Memory climbs across a session until the tab is killed.
+  and worker termination are all explicit. Nothing relies on GC. Overwriting an
+  LRU key disposes the old value; `MediaEngine.requestFrame` never overwrites a
+  cached key at all — it closes the incoming, unshared bitmap instead, so a
+  frame mid-paint is never closed under a render.
+- **Symptom:** Memory climbs across a session until the tab is killed. The
+  served clone and the later-evicted buffer frame for one timestamp share a
+  cache key; replacing silently orphaned one full-res bitmap per collision,
+  per clip — playback with several clips slowed down as it ran.
 
 ### INV-PERSIST-001 — Unsaved work is visible, and blocks the tab closing
 - **Tier:** review ⚠️ · **Owner:** `editorStore.scheduleAutosave`,
@@ -292,6 +299,8 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Statement:** Back-to-back commands sharing a `coalesceKey` collapse into one
   history entry. Discrete actions omit the key.
 - **Symptom:** Typing a 40-character caption creates 40 undo steps.
+- **Also keyed:** `setClipGain` (`gain:<clipId>`) — a volume slider drag is one
+  step (`editorStore.test.ts`, "a volume drag is one undo step").
 
 ### INV-HIST-005 — A destructive action says so, and offers the way back
 - **Tier:** unit · **Owner:** `editorStore` (`showToast`, `undoAction`,
@@ -538,3 +547,50 @@ change the active task.
 clears redo; mobile CTA opens an unrelated panel.
 **Tier:** unit — `tests/unit/editorStore.test.ts`, working panel navigation.
 **Owner:** `lib/stores/editorStore.ts`, `lib/stores/workspace.ts`.
+
+### INV-UI-002 — A focused slider or button never swallows editor shortcuts
+
+Text-entry fields (text/number inputs, textareas, selects, contenteditable)
+own every key. Other controls (range sliders, checkboxes, buttons) own only the
+keys they respond to — arrows, Home/End, Page keys, Space, Enter — and never a
+⌘/Ctrl chord. Everything else reaches the editor's shortcuts.
+
+**Failure symptom:** after dragging a volume or zoom slider, ⌘Z and every
+shortcut do nothing until the user clicks somewhere else.
+**Tier:** unit — `tests/unit/keyboardFocus.test.ts`.
+**Owner:** `components/editor/keyboardFocus.ts`, `Editor.tsx` shortcut handler.
+
+### INV-UI-003 — Placement actions land where their label says
+
+"Add to video" joins the main (first) video lane; "Overlay here" / "Add overlay
+here" creates a new visual layer at the playhead and never appends to the main
+video; "Add music here" places audio at the playhead; "Add your main video"
+imports and places on the main lane after its existing content in ONE undo
+step, leaving the files in the library on undo.
+
+**Failure symptom:** an overlay added mid-edit appears at 0s off-screen, or is
+appended to the end of the main video.
+**Tier:** unit — `tests/unit/editorStore.test.ts`, "media placement says where
+it lands (U3)".
+**Owner:** `editorStore.addMainVideo`, `addOverlayAtPlayhead`,
+`addAssetToTimeline`; `panels/MediaPanel.tsx` labels.
+
+### INV-UI-004 — Playback never re-renders the timeline, panels or stage
+
+`playheadUs` changes every playback frame. Only components whose output IS the
+playhead may subscribe to it raw: the timeline needle (`TimelinePlayhead`), the
+small `PlayheadSeconds` / `PlayheadReadout` / `PlayheadNeedle` readouts, and
+`VideoPreview`'s direct `useEditorStore.subscribe` render loop. Everything else
+derives a coarse value in the selector (a boolean, an id, a whole-second
+label), reads `getState()` at event time, or uses a store subscription for
+side effects like auto-scroll.
+
+**Failure symptom:** playback lags, worse with each clip or asset added — the
+whole Timeline with every track row, the Media grid, the Caption list, the
+mobile strip and the preview stage + gizmo were re-rendering at 60fps and
+starving frame decode/composite of main-thread time.
+**Tier:** review ⚠️ — `grep -rn "s) => s.playheadUs)" src/components` should
+list only the components named above.
+**Owner:** `timeline/Timeline.tsx`, `preview/VideoPreview.tsx`,
+`preview/TransformGizmo.tsx`, `panels/MediaPanel.tsx`, `panels/CaptionPanel.tsx`,
+`mobile/MobileScrubber.tsx`.

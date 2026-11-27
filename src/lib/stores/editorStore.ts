@@ -1,4 +1,4 @@
-import { selectionWorkspace, type WorkspaceTool } from "./workspace";
+import { selectionWorkspace, type TextKind, type WorkspaceTool } from "./workspace";
 /**
  * Editor store (Zustand) — a THIN façade.
  *
@@ -57,6 +57,7 @@ import {
   type TimelineClipboard,
 } from "../editor/timeline/TimelineClipboard";
 import { findClip, projectDurationUs } from "../editor/timeline/TimelineEngine";
+import { clampZoom } from "../editor/timeline/TimelineViewport";
 import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
 import { projectRepository } from "../editor/persistence/ProjectRepository";
@@ -75,6 +76,7 @@ import {
   textAdded,
   transitionSet,
 } from "../telemetry";
+import type { ClipAddSource } from "../telemetry";
 
 
 /** Which panel the mobile bottom sheet is showing (null = closed). */
@@ -150,7 +152,7 @@ export interface EditorUIState {
   /** One working panel; task choice is independent of clip selection. */
   workspaceOpen: boolean;
   activeTool: WorkspaceTool;
-  textKind: "headline" | "cta";
+  textKind: TextKind;
   isExporting: boolean;
   /** Newest last. A queue, not a slot: importing five files where three fail
    *  used to show one message and drop the rest. */
@@ -217,7 +219,7 @@ export interface EditorStore extends EditorUIState {
   /** Explicit working-panel visibility. */
   setWorkspaceOpen(open: boolean): void;
   setActiveTool(tool: WorkspaceTool): void;
-  setTextKind(kind: "headline" | "cta"): void;
+  setTextKind(kind: TextKind): void;
   setSelectedClip(clipId: string | null): void;
   /** Add/remove a clip from the selection (shift/cmd-click). */
   toggleClipSelection(clipId: string): void;
@@ -262,7 +264,15 @@ export interface EditorStore extends EditorUIState {
   dropAssetToTrack(assetId: string, trackId: string, startUs: number): void;
   /** Drops an asset onto empty timeline space — creates a new content-typed
    *  lane (B-roll / Overlay / Music…) and places the clip there. */
-  dropAssetToNewTrack(assetId: string, startUs: number): void;
+  dropAssetToNewTrack(assetId: string, startUs: number, source?: ClipAddSource): void;
+  /** First-use entry: imports video files and places them end to end on the
+   *  MAIN video lane after its existing content, as ONE undoable command.
+   *  Distinct from `importFiles`, which only fills the library. */
+  addMainVideo(files: FileList | File[]): Promise<void>;
+  /** "Add overlay here": a video or image on its own NEW visual layer at the
+   *  playhead — never appended to the main video. With no visual content yet
+   *  it bootstraps the base lane instead (there is nothing to overlay). */
+  addOverlayAtPlayhead(assetId: string): void;
   removeAsset(assetId: string): void;
   filmstrips: Record<string, string[]>;
   waveforms: Record<string, Float32Array>;
@@ -344,6 +354,8 @@ export interface EditorStore extends EditorUIState {
   // --- AI overlays ---
   addHook(text: string): void;
   addCta(text: string): void;
+  /** Plain on-screen text at the playhead, on a `text` lane. */
+  addText(text: string): void;
   generateHooks(input?: { context?: string }): Promise<string[]>;
   generateCTAs(goal: string, customGoal?: string): Promise<string[]>;
 
@@ -605,7 +617,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedClipIds: clipIds,
       selectedClipId: clipIds.length > 0 ? clipIds[clipIds.length - 1] : null,
     }),
-  setZoom: (zoom) => set({ zoom: Math.min(300, Math.max(12, zoom)) }),
+  setZoom: (zoom) => set({ zoom: clampZoom(zoom) }),
   setLayoutMode: (mode) => set({ layoutMode: mode }),
   showToast(message, action) {
     const id = uid("toast-");
@@ -623,7 +635,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   openMobileSheet: (panel) => {
     const tool: WorkspaceTool | null = panel === "hooks" || panel === "cta" ? "text"
       : panel === "inspector" ? selectionWorkspace(get().project, get().selectedClipId) ?? get().activeTool
-      : ["media", "text", "captions", "overlays", "music"].includes(panel) ? panel as WorkspaceTool : null;
+      : ["media", "text", "music"].includes(panel) ? panel as WorkspaceTool : null;
     if (panel === "hooks" || panel === "cta") set({ textKind: panel === "cta" ? "cta" : "headline" });
     set(tool ? { mobileSheetPanel: "workspace", activeTool: tool, workspaceOpen: true }
       : { mobileSheetPanel: panel as MobileSheetPanel });
@@ -796,14 +808,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
               draft.mediaAssets.find((a) => a.id === c.assetId)?.type === "video"));
           if (hasMainVideo) {
             const overlay = opAddTrack(draft, "video");
+            // At the playhead, like every other "add": pinning overlays to
+            // 0s sent them off-screen whenever the user was mid-edit.
             newClipId = addClipToTrackById(draft, overlay.id, {
-              startUs: 0,
+              startUs: playheadUs,
               durationUs: asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US,
               sourceStartUs: 0,
               assetId: asset.id,
               transform: { x: 0, y: 0.22, scaleX: 0.5, scaleY: 0.5, rotation: 0, opacity: 1 },
             });
-            placedStartUs = 0;
+            placedStartUs = playheadUs;
           } else {
             const placed = appendAssetClip(draft, asset, "video", {
               durationUs: asset.metadata.durationUs || DEFAULT_IMAGE_DURATION_US,
@@ -907,7 +921,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     clipAdded(asset.type, "lane-drop");
   },
 
-  dropAssetToNewTrack(assetId, startUs) {
+  dropAssetToNewTrack(assetId, startUs, source = "canvas-drop-new-lane") {
     const { project } = get();
     const asset = project.mediaAssets.find((a) => a.id === assetId);
     if (!asset) return;
@@ -972,7 +986,54 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (newClipId) {
       set({ selectedClipId: newClipId, selectedClipIds: [newClipId] });
     }
-    clipAdded(asset.type, "canvas-drop-new-lane");
+    clipAdded(asset.type, source);
+  },
+
+  async addMainVideo(files) {
+    const assets = (await get().importFiles(files)).filter((a) => a.type === "video");
+    if (assets.length === 0) return;
+    const firstVideoLane = get().project.tracks.find((t) => t.type === "video");
+    if (firstVideoLane?.locked) {
+      get().showToast("Unlock the track to edit its clips.");
+      return;
+    }
+    let firstId: string | null = null;
+    let firstStartUs = 0;
+    get().execute({
+      label: assets.length > 1 ? `Add ${assets.length} videos` : "Add main video",
+      apply(draft) {
+        const lane =
+          draft.tracks.find((t) => t.type === "video") ?? opAddTrack(draft, "video");
+        // After the lane's last clip: "main video" is a sequence, so a second
+        // import continues the story instead of landing under the playhead.
+        let cursorUs = lane.clips.reduce((end, c) => Math.max(end, c.startUs + c.durationUs), 0);
+        for (const asset of assets) {
+          const id = addClipToTrackById(draft, lane.id, {
+            startUs: cursorUs,
+            durationUs: asset.metadata.durationUs,
+            sourceStartUs: 0,
+            sourceDurationUs: asset.metadata.durationUs,
+            assetId: asset.id,
+          });
+          if (!firstId) {
+            firstId = id;
+            firstStartUs = cursorUs;
+          }
+          cursorUs += asset.metadata.durationUs;
+        }
+      },
+    });
+    if (firstId) {
+      set({ selectedClipId: firstId, selectedClipIds: [firstId] });
+      playbackController.seekTo(firstStartUs);
+    }
+    for (const asset of assets) clipAdded(asset.type, "main-video");
+  },
+
+  addOverlayAtPlayhead(assetId) {
+    const asset = get().project.mediaAssets.find((a) => a.id === assetId);
+    if (!asset || asset.type === "audio") return;
+    get().dropAssetToNewTrack(assetId, get().playheadUs, "overlay-here");
   },
 
   removeAsset(assetId) {
@@ -1182,6 +1243,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({
       label: "Adjust clip volume",
+      // Volume is set from sliders that fire per pixel; one drag must be one
+      // undo step, not fifty (INV-HIST-003).
+      coalesceKey: `gain:${clipId}`,
       apply(draft) {
         const found = findClip(draft, clipId);
         // Clamp rather than trust the caller: gain reaches the Web Audio graph
@@ -1697,11 +1761,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           }
         },
       });
-      // Surface the result where the transcript now lives: the right-hand
-      // inspector, on the captions tool, with nothing selected so the
-      // transcript is what the user actually sees.
+      // Surface the result where captions live: the Text tool's Captions
+      // section, with nothing selected so the section is what the user sees.
       get().setSelectedClip(null);
-      get().setActiveTool("captions");
+      get().setActiveTool("text");
       set({ workspaceOpen: true });
     } catch (err) {
       console.error("[captions] generation failed", err);
@@ -1765,6 +1828,25 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           id: uid("cta-"),
           startUs,
           durationUs: ctaDur,
+          overlay,
+        });
+      },
+    });
+  },
+
+  addText(text) {
+    textAdded("text");
+    const atUs = get().playheadUs;
+    get().execute({
+      label: "Add text",
+      apply(draft) {
+        // Unlike a headline (pinned to 0) or a CTA (pinned to the end), plain
+        // text has no fixed slot in the story, so it goes where the user is.
+        const overlay = defaultOverlay(text, 0.5, 0.5, plainTextStyle());
+        addClipToTrack(draft, "text", {
+          id: uid("text-"),
+          startUs: Math.max(0, Math.round(atUs)),
+          durationUs: 3_000_000,
           overlay,
         });
       },
@@ -1929,6 +2011,18 @@ function ctaTextStyle(): TextStyle {
     backgroundColor: "#FF2D55E6",
     strokeColor: "#000000",
     strokeWidth: 4,
+    textAlign: "center",
+  };
+}
+
+function plainTextStyle(): TextStyle {
+  return {
+    fontFamily: "'Inter', 'Helvetica Neue', Arial, sans-serif",
+    fontSize: 0.045,
+    fontWeight: 700,
+    color: "#FFFFFF",
+    strokeColor: "#000000",
+    strokeWidth: 6,
     textAlign: "center",
   };
 }

@@ -41,9 +41,11 @@ Existing mock transcription must remain honestly identified.
 - **Desktop:** header; stable tool rail; one working panel; dominant preview;
   existing timeline below. Remove the default competition between a permanently
   open media library and a separate inspector. The working panel can collapse.
-- **Tools:** Media, Text, Captions, Overlays, Music. Text contains headline and
-  CTA creation. Overlays and Music are focused views of imported media, not new
-  libraries. Use visible labels alongside unfamiliar icons.
+- **Tools:** Media, Text, Music. Text creates headlines, CTAs and plain text,
+  and holds a Captions section (see `D-010`). Overlays are placed from Media
+  (see `D-009`); Music is a focused
+  view of imported media, not a new library. Use visible labels alongside
+  unfamiliar icons.
 - **Task and selection are separate.** Clicking a clip never removes the tool
   navigation or silently replaces the active workspace. Matching selections
   reveal their controls in that workspace. A different selection gets a small
@@ -55,7 +57,8 @@ Existing mock transcription must remain honestly identified.
   existing store actions. Regular library import remains distinct from placement.
 - **Text:** type first; choose Headline or CTA; add; edit. AI suggestions are a
   secondary option. Existing start/end placement is labeled honestly.
-- **Captions:** retain the transcript while selecting/editing a segment. Label
+- **Captions:** a section of the Text tool, not a tool. Retain the transcript
+  while selecting/editing a segment. Label
   existing style settings `All captions`; do not imply per-word/per-clip styling.
 - **Timeline:** compact initial height; readable main-video lane and populated
   supporting lanes; obvious expand and fit controls. Empty-lane presentation

@@ -10,6 +10,7 @@ import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
 import MobileScrubber from "./mobile/MobileScrubber";
 import MobileDock from "./mobile/MobileDock";
+import { fieldOwnsKey } from "./keyboardFocus";
 import { TooltipProvider } from "@/components/ui";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconAlert, IconInfo } from "@/components/icons";
@@ -57,6 +58,11 @@ function useTimelineSplit() {
   const areaRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(DEFAULT_TIMELINE);
   const [dragging, setDragging] = useState(false);
+  // Expand is a temporary view, not a new preference: it borrows every pixel
+  // the preview can spare and gives them back on collapse, leaving the saved
+  // height untouched. Zoom and selection live in the store and are unaffected.
+  const [expanded, setExpanded] = useState(false);
+  const [maxHeight, setMaxHeight] = useState(DEFAULT_TIMELINE);
 
   // Restore after mount — reading localStorage during render would desync
   // the server-rendered markup.
@@ -73,6 +79,7 @@ function useTimelineSplit() {
     if (!el) return;
     const observer = new ResizeObserver(() => {
       setHeight((h) => clampTimeline(h, timelineAvailable(el)));
+      setMaxHeight(clampTimeline(Infinity, timelineAvailable(el)));
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -84,6 +91,8 @@ function useTimelineSplit() {
     e.preventDefault();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     setDragging(true);
+    // Grabbing the handle means "I'll size it myself": leave expand mode.
+    setExpanded(false);
 
     const move = (ev: PointerEvent) => {
       // Pointer height above the viewport bottom, minus the handle, is the
@@ -109,6 +118,7 @@ function useTimelineSplit() {
     const el = areaRef.current;
     if (!el) return;
     const step = e.shiftKey ? 48 : 12;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") setExpanded(false);
     if (e.key === "ArrowUp") {
       e.preventDefault();
       setHeight((h) => clampTimeline(h + step, timelineAvailable(el)));
@@ -121,7 +131,22 @@ function useTimelineSplit() {
   // Returned as a tuple rather than one object: bundling the ref alongside the
   // plain values makes every `split.height` read look like a ref access to the
   // react-hooks lint rule.
-  return [areaRef, { height, dragging, onPointerDown, onKeyDown }] as const;
+  const toggleExpanded = useCallback(() => {
+    setMaxHeight(clampTimeline(Infinity, timelineAvailable(areaRef.current)));
+    setExpanded((x) => !x);
+  }, []);
+
+  return [
+    areaRef,
+    {
+      height: expanded ? Math.max(height, maxHeight) : height,
+      dragging,
+      expanded,
+      toggleExpanded,
+      onPointerDown,
+      onKeyDown,
+    },
+  ] as const;
 }
 
 /* -------------------------------------------------------------------- shell */
@@ -164,9 +189,10 @@ export default function Editor() {
 
   // Keyboard shortcuts
   useEffect(() => {
-    const isTypingTarget = (el: EventTarget | null) =>
-      el instanceof HTMLElement &&
-      (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+    // See keyboardFocus.ts: text fields own every key, sliders and buttons
+    // only their own — so ⌘Z still works right after a volume drag.
+    const focusOwns = (e: KeyboardEvent) =>
+      fieldOwnsKey(e.target instanceof HTMLElement ? e.target : null, e);
 
     /**
      * An open overlay owns the keyboard while it is up.
@@ -198,7 +224,7 @@ export default function Editor() {
       useEditorStore.getState().mobileSheetPanel !== null && window.matchMedia("(max-width: 640px)").matches;
 
     const onKey = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
+      if (focusOwns(e)) return;
       if (modalIsOpen()) return;
       const store = useEditorStore.getState();
 
@@ -409,7 +435,11 @@ export default function Editor() {
             {/* The timeline spans the full window width — the classic NLE cut:
                 library left, canvas top, inspector right, and the work surface
                 running edge to edge underneath all of it. */}
-            <Timeline height={split.height} />
+            <Timeline
+              height={split.height}
+              expanded={split.expanded}
+              onToggleExpand={split.toggleExpanded}
+            />
           </>
         )}
 
