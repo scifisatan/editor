@@ -21,7 +21,10 @@
  * will contain frames from the wrong timestamps.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SequentialFrameReader } from "@/lib/media/SequentialFrameReader";
+import {
+  SequentialFrameReader,
+  computeResizeDimensions,
+} from "@/lib/media/SequentialFrameReader";
 
 const FRAME_US = 33_333; // ~30fps
 const FRAME_COUNT = 600; // 20s of fake media
@@ -157,5 +160,18 @@ describe("SequentialFrameReader", () => {
     expect(evicted.every((e) => e.tsUs < 29 * FRAME_US)).toBe(true);
     // The served bitmap must never be the same object as a buffered original.
     expect(first).not.toBe(evicted.find((e) => e.tsUs === first?.tsUs)?.bitmap ?? null);
+  });
+
+  it("H: computeResizeDimensions downscales oversized frames preserving aspect ratio and skips smaller ones", () => {
+    expect(computeResizeDimensions(3840, 2160, 1280)).toEqual({
+      resizeWidth: 1280,
+      resizeHeight: 720,
+    });
+    expect(computeResizeDimensions(2160, 3840, 1280)).toEqual({
+      resizeWidth: 720,
+      resizeHeight: 1280,
+    });
+    expect(computeResizeDimensions(720, 1280, 1280)).toBeNull();
+    expect(computeResizeDimensions(1920, 1080, undefined)).toBeNull();
   });
 });

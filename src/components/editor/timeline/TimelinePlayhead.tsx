@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import {
   beginPerformanceInteraction,
@@ -11,6 +11,9 @@ import { RULER_HEIGHT } from "./trackTheme";
 /**
  * The playhead line spanning ruler + all track rows.
  * Draggable via its handle; also draggable anywhere on the ruler.
+ *
+ * Position is updated imperatively via a direct store subscription so 60-120fps
+ * playback triggers zero React re-renders on the timeline playhead.
  */
 export default function TimelinePlayhead({
   pxPerUs,
@@ -22,12 +25,21 @@ export default function TimelinePlayhead({
   /** Width of the track gutter, which shares the scroll container. */
   offsetPx?: number;
 }) {
-  const playheadUs = useEditorStore((s) => s.playheadUs);
   const lineRef = useRef<HTMLDivElement>(null);
 
-  useLayoutEffect(() => {
-    finishPerformanceInteraction("scrub-visual");
-  }, [playheadUs]);
+  useEffect(() => {
+    const syncPosition = (playheadUs: number) => {
+      if (lineRef.current) {
+        lineRef.current.style.left = `${offsetPx + playheadUs * pxPerUs}px`;
+      }
+      finishPerformanceInteraction("scrub-visual");
+    };
+    syncPosition(useEditorStore.getState().playheadUs);
+    return useEditorStore.subscribe((state, prev) => {
+      if (state.playheadUs === prev.playheadUs) return;
+      syncPosition(state.playheadUs);
+    });
+  }, [offsetPx, pxPerUs]);
 
   useEffect(() => {
     const update = () => {
@@ -48,7 +60,7 @@ export default function TimelinePlayhead({
       ref={lineRef}
       className="pointer-events-none absolute top-0 z-10 w-px bg-primary"
       style={{
-        left: offsetPx + playheadUs * pxPerUs,
+        left: offsetPx + useEditorStore.getState().playheadUs * pxPerUs,
         boxShadow: "0 0 6px var(--cobalt-glow)",
       }}
     >

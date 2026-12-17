@@ -180,4 +180,24 @@ describe("drawTextOverlay", () => {
     // If alpha handling regressed, this still passes structurally — the
     // important guarantee is that rendering does not throw at t=0.
   });
+
+  it("caches word layout per context so repeated playback frames skip redundant measureText calls", () => {
+    let measureCalls = 0;
+    const { ctx } = makeFakeCtx();
+    (ctx as unknown as { measureText: (s: string) => { width: number } }).measureText = (
+      s: string,
+    ) => {
+      measureCalls++;
+      return { width: s.length * 10 };
+    };
+
+    drawCaption(ctx, W, H, "one two three four", undefined, baseStyle, { localTimeUs: 100_000 });
+    const firstPassMeasures = measureCalls;
+    expect(firstPassMeasures).toBeGreaterThan(0);
+
+    // Subsequent frames with the same text/style/canvas size reuse cached measurements.
+    drawCaption(ctx, W, H, "one two three four", undefined, baseStyle, { localTimeUs: 200_000 });
+    drawCaption(ctx, W, H, "one two three four", undefined, baseStyle, { localTimeUs: 300_000 });
+    expect(measureCalls).toBe(firstPassMeasures);
+  });
 });

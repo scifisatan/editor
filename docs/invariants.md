@@ -126,10 +126,9 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Symptom:** Video pinned to the top-left corner with empty canvas beside it.
 
 ### INV-RENDER-005 — Canvas filter state never leaks
-- **Tier:** review ⚠️ · **Owner:** `Compositor` clip-filter block
-- **Enforced by:** — (`filters.test.ts` covers the filter *string builder* and
-  `filterPresets.test.ts` the *registry*; **neither asserts the reset**.
-  `PLAN-P1-7`)
+- **Tier:** unit · **Owner:** `Compositor` clip-filter block
+- **Enforced by:** `tests/unit/compositor.test.ts` — "resets ctx.filter to 'none'
+  before painting captions over a filtered clip"
 - **Statement:** `ctx.filter` set for a clip's draw is reset immediately after,
   before captions and overlays are painted on the same context.
 - **Symptom:** A clip's Vivid/Sepia look bleeds onto captions and overlays

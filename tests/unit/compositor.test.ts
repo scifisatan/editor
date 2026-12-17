@@ -284,3 +284,165 @@ describe("renderProject — overlay transform centering (PiP drift regression)",
     expect(rotate.args[0]).toBeCloseTo((15 * Math.PI) / 180, 5);
   });
 });
+
+describe("renderProject — filter isolation (INV-RENDER-005)", () => {
+  it("resets ctx.filter to 'none' before painting captions over a filtered clip", async () => {
+    const { ctx, target } = makeFakeCtx();
+    let filterAtVideoDraw: unknown = "unset";
+    let filterAtCaptionFill: unknown = "unset";
+    const wrappedCtx = new Proxy(ctx as unknown as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "drawImage") {
+          return (...args: unknown[]) => {
+            filterAtVideoDraw = target.filter ?? "none";
+            return (t.drawImage as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === "fillText") {
+          return (...args: unknown[]) => {
+            filterAtCaptionFill = target.filter ?? "none";
+            return (t.fillText as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        return t[prop as string];
+      },
+      set(t, prop, value) {
+        t[prop as string] = value;
+        return true;
+      },
+    }) as unknown as AnyCanvasCtx;
+
+    const project = makeProject([
+      {
+        id: "tv",
+        type: "video",
+        name: "V",
+        clips: [
+          {
+            id: "v1",
+            startUs: 0,
+            durationUs: 5e6,
+            assetId: "a1",
+            filterId: "sepia",
+            filterIntensity: 1,
+          },
+        ],
+      },
+      {
+        id: "tc",
+        type: "caption",
+        name: "C",
+        clips: [{ id: "c1", startUs: 0, durationUs: 5e6, caption: { text: "hello", words: [] } }],
+      },
+    ]);
+
+    await renderProject(wrappedCtx, project, 1e6, { resolveFrame: () => fakeBitmap(1) });
+    expect(String(filterAtVideoDraw)).toContain("sepia");
+    expect(filterAtCaptionFill).toBe("none");
+  });
+});
+
+describe("renderProject — preview scaling & multi-layer occlusion culling", () => {
+  it("applies renderScale on setTransform and calls onBeforePaint strictly after frame resolve", async () => {
+    const { ctx, calls } = makeFakeCtx();
+    const events: string[] = [];
+
+    await renderProject(ctx, makeProject(videoTrack({ assetId: "a1" })), 1e6, {
+      renderScale: 0.5,
+      resolveFrame: async () => {
+        events.push("resolve");
+        return fakeBitmap(1);
+      },
+      onBeforePaint: () => {
+        events.push("beforePaint");
+        expect(calls.filter((c) => c.op === "fillRect")).toHaveLength(0);
+      },
+    });
+
+    expect(events).toEqual(["resolve", "beforePaint"]);
+    const setTransform = calls.find((c) => c.op === "setTransform");
+    expect(setTransform?.args).toEqual([0.5, 0, 0, 0.5, 0, 0]);
+  });
+
+  it("culls occluded bottom layers beneath a full-frame opaque mp4 video layer", async () => {
+    const { ctx, calls } = makeFakeCtx();
+    const resolvedAssets: string[] = [];
+    const project = makeProject([
+      { id: "t1", type: "video", name: "Main", clips: [{ id: "c1", startUs: 0, durationUs: 5e6, assetId: "a1" }] },
+      { id: "t2", type: "video", name: "B-roll", clips: [{ id: "c2", startUs: 0, durationUs: 5e6, assetId: "a2" }] },
+    ]);
+    project.mediaAssets = [
+      { id: "a1", name: "main.mp4", type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 5e6, hasAudio: false } },
+      { id: "a2", name: "broll.mp4", type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 5e6, hasAudio: false } },
+    ];
+
+    await renderProject(ctx, project, 1e6, {
+      resolveFrame: (assetId) => {
+        resolvedAssets.push(assetId);
+        return fakeBitmap(assetId === "a2" ? 2 : 1);
+      },
+    });
+
+    // Bottom layer "a1" was neither decoded nor painted.
+    expect(resolvedAssets).toEqual(["a2"]);
+    expect(calls.filter((c) => c.op === "drawImage")).toHaveLength(1);
+  });
+
+  it("does not cull beneath a scaled PiP overlay or a potentially transparent PNG/WebM layer", async () => {
+    const { ctx } = makeFakeCtx();
+    const resolvedAssets: string[] = [];
+    const project = makeProject([
+      { id: "t1", type: "video", name: "Main", clips: [{ id: "c1", startUs: 0, durationUs: 5e6, assetId: "a1" }] },
+      {
+        id: "t2",
+        type: "video",
+        name: "PiP",
+        clips: [
+          {
+            id: "c2",
+            startUs: 0,
+            durationUs: 5e6,
+            assetId: "a2",
+            transform: { x: 0.2, y: 0.2, scaleX: 0.4, scaleY: 0.4, rotation: 0, opacity: 1 },
+          },
+        ],
+      },
+    ]);
+    project.mediaAssets = [
+      { id: "a1", name: "main.mp4", type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 5e6, hasAudio: false } },
+      { id: "a2", name: "pip.mp4", type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 5e6, hasAudio: false } },
+    ];
+
+    await renderProject(ctx, project, 1e6, {
+      resolveFrame: (assetId) => {
+        resolvedAssets.push(assetId);
+        return fakeBitmap(1);
+      },
+    });
+
+    expect(resolvedAssets).toEqual(["a1", "a2"]);
+  });
+
+  it("falls back to resolving lower layers if the topmost opaque layer resolves null", async () => {
+    const { ctx, calls } = makeFakeCtx();
+    const resolvedAssets: string[] = [];
+    const project = makeProject([
+      { id: "t1", type: "video", name: "Main", clips: [{ id: "c1", startUs: 0, durationUs: 5e6, assetId: "a1" }] },
+      { id: "t2", type: "video", name: "B-roll", clips: [{ id: "c2", startUs: 0, durationUs: 5e6, assetId: "a2" }] },
+    ]);
+    project.mediaAssets = [
+      { id: "a1", name: "main.mp4", type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 5e6, hasAudio: false } },
+      { id: "a2", name: "broll.mp4", type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 5e6, hasAudio: false } },
+    ];
+
+    await renderProject(ctx, project, 1e6, {
+      resolveFrame: (assetId) => {
+        resolvedAssets.push(assetId);
+        return assetId === "a2" ? null : fakeBitmap(1);
+      },
+    });
+
+    expect(resolvedAssets).toEqual(["a2", "a1"]);
+    expect(calls.filter((c) => c.op === "drawImage")).toHaveLength(1);
+  });
+});

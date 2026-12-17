@@ -8,7 +8,15 @@ import { renderProject } from "@/lib/render/Compositor";
 import { hitTestMediaClipAtPoint } from "@/lib/render/previewGeometry";
 import TransformGizmo from "./TransformGizmo";
 import { getActiveClips, projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
-import { recordPerformance } from "@/lib/performance/devTrace";
+import {
+  collectUpcomingMediaFrames,
+  computePreviewFrameSignature,
+} from "@/lib/render/frameSignature";
+import {
+  recordPerformance,
+  recordPreviewFramePainted,
+  recordPreviewFrameSkipped,
+} from "@/lib/performance/devTrace";
 import { IconButton, Tooltip, cx } from "@/components/ui";
 import {
   IconFilm,
@@ -87,18 +95,80 @@ export default function VideoPreview() {
     return { width: Math.floor(width), height: Math.floor(height) };
   }, [frame.width, frame.height, project.canvas.width, project.canvas.height]);
 
-  // Canvas backing resolution follows project canvas.
+  // Ref bridge so the imperative render loop always sees the latest stage size
+  // without tearing down and recreating the store subscription on resize.
+  const stageRef = useRef(stage);
+  const triggerRepaintRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = project.canvas.width;
-    canvas.height = project.canvas.height;
-  }, [project.canvas.width, project.canvas.height]);
+    stageRef.current = stage;
+    triggerRepaintRef.current?.();
+  }, [stage]);
 
   // Direct subscription render loop.
   useEffect(() => {
     let rendering = false;
     let queuedUs: number | null = null;
+    let lastPaintedSig: string | null = null;
+    let lastRequestedUs = -1;
+    let awaitingMediaLocal = false;
+    // Adaptive playback resolution multiplier (1.0 → 0.5 under multi-layer load).
+    let adaptiveFactor = 1;
+    let renderEmaMs = 0;
+
+    const setAwaiting = (next: boolean) => {
+      if (awaitingMediaLocal === next) return;
+      awaitingMediaLocal = next;
+      setAwaitingMedia(next);
+    };
+
+    const computeBackingTarget = (
+      project: EditorProject,
+      playing: boolean,
+      activeMediaCount: number,
+    ) => {
+      const currentStage = stageRef.current;
+      const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+      const canvasW = project.canvas.width;
+      const canvasH = project.canvas.height;
+
+      // Full Retina sharpness matched to the visible stage box (never supersample
+      // past the project canvas or display pixels).
+      const crispScale =
+        currentStage && currentStage.width > 0
+          ? Math.min(1, (currentStage.width * dpr) / canvasW)
+          : Math.min(1, 720 / Math.max(canvasW, canvasH));
+
+      // Stable decode ceiling for the current stage: avoids invalidating
+      // MediaEngine's frame cache when toggling between play and pause while
+      // still downscaling 4K/oversized sources off the main thread.
+      const decodeMaxDim =
+        currentStage && currentStage.width > 0
+          ? Math.min(
+              1920,
+              Math.max(
+                720,
+                Math.ceil(Math.max(currentStage.width, currentStage.height) * dpr),
+              ),
+            )
+          : 1280;
+
+      let effectiveScale = crispScale;
+      if (playing && currentStage && currentStage.width > 0) {
+        // Multi-layer playback caps initial DPR to 1.5x (imperceptible in motion,
+        // ~44% fewer shaded pixels per layer) and adapts smoothly if frame times
+        // approach the project frame budget.
+        const playDprCap = activeMediaCount >= 2 ? Math.min(dpr, 1.5) : dpr;
+        const playBase = Math.min(crispScale, (currentStage.width * playDprCap) / canvasW);
+        const minScale = Math.min(playBase, Math.min(1, 360 / canvasW));
+        effectiveScale = Math.max(minScale, playBase * adaptiveFactor);
+      }
+
+      const backingW = Math.max(2, Math.round(canvasW * effectiveScale));
+      const backingH = Math.max(2, Math.round(canvasH * effectiveScale));
+      const renderScale = backingW / canvasW;
+      return { backingW, backingH, renderScale, decodeMaxDim };
+    };
 
     const drawFrame = async (project: EditorProject, timeUs: number) => {
       const canvas = canvasRef.current;
@@ -106,6 +176,8 @@ export default function VideoPreview() {
       const startedAt = performance.now();
       const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) return;
+
+      const playing = useEditorStore.getState().isPlaying;
 
       /**
        * Hold the last good frame rather than painting black.
@@ -121,25 +193,94 @@ export default function VideoPreview() {
        * makes a late update read as smooth. Perceived latency is governed by
        * what you show while waiting, not by the length of the wait.
        */
-      const mediaClips = getActiveClips(project, timeUs).filter(
-        (a) => a.track.type === "video" && a.clip.assetId,
+      const mediaClips = getActiveClips(project, timeUs, ["video"]).filter(
+        (a) => a.clip.assetId,
       );
-      const ready = mediaClips.filter((a) =>
-        MediaEngine.hasSession(a.clip.assetId!),
-      ).length;
+      let ready = 0;
+      for (const a of mediaClips) {
+        if (MediaEngine.hasSession(a.clip.assetId!)) ready++;
+      }
       if (mediaClips.length > 0 && ready === 0) {
-        setAwaitingMedia(true);
+        setAwaiting(true);
         return;
       }
-      setAwaitingMedia(false);
+      setAwaiting(false);
 
+      const { backingW, backingH, renderScale, decodeMaxDim } = computeBackingTarget(
+        project,
+        playing,
+        mediaClips.length,
+      );
+
+      // Skip redundant composites on 60Hz/120Hz displays when every visible
+      // layer's quantized source frame and animation state are unchanged.
+      const sig = computePreviewFrameSignature(project, timeUs, backingW, backingH, {
+        getFrameStepUs: (id) => MediaEngine.getFrameStepUs(id),
+        hasSession: (id) => MediaEngine.hasSession(id),
+        isImageAsset: (id) => MediaEngine.isImageAsset(id),
+      });
+      if (sig === lastPaintedSig && canvas.width === backingW && canvas.height === backingH) {
+        recordPreviewFrameSkipped();
+        return;
+      }
+
+      let paintStartedAt = 0;
       await renderProject(ctx, project, timeUs, {
+        renderScale,
         resolveFrame: (assetId, sourceTimeUs) => {
           if (!MediaEngine.hasSession(assetId)) return null;
-          return MediaEngine.requestFrame(assetId, sourceTimeUs);
+          return MediaEngine.requestFrame(assetId, sourceTimeUs, {
+            maxDimension: decodeMaxDim,
+          });
+        },
+        onBeforePaint: () => {
+          // Resize synchronously right before Phase 2 draws so changing backing
+          // resolution never flashes a blank frame mid-decode (INV-RENDER-002).
+          if (canvas.width !== backingW || canvas.height !== backingH) {
+            canvas.width = backingW;
+            canvas.height = backingH;
+          }
+          paintStartedAt = performance.now();
         },
       });
-      recordPerformance("preview-render", performance.now() - startedAt);
+
+      const finishedAt = performance.now();
+      const totalMs = finishedAt - startedAt;
+      if (paintStartedAt > 0) {
+        recordPerformance("preview-paint", finishedAt - paintStartedAt);
+      }
+      recordPerformance("preview-render", totalMs);
+      recordPreviewFramePainted(renderScale);
+      lastPaintedSig = sig;
+
+      // Adapt playback scale smoothly against frame budget so multi-layer
+      // scenes stay fluid instead of falling behind the audio clock.
+      if (playing) {
+        const budgetMs = 1000 / (project.canvas.fps || 30);
+        renderEmaMs = renderEmaMs === 0 ? totalMs : renderEmaMs * 0.75 + totalMs * 0.25;
+        if (renderEmaMs > budgetMs * 0.65 && adaptiveFactor > 0.5) {
+          adaptiveFactor = Math.max(0.5, adaptiveFactor - 0.125);
+        } else if (renderEmaMs < budgetMs * 0.35 && adaptiveFactor < 1) {
+          adaptiveFactor = Math.min(1, adaptiveFactor + 0.0625);
+        }
+
+        // Proactively warm the next 3 playback frames + any overlay cuts
+        // entering within 450ms on background decode workers.
+        const upcoming = collectUpcomingMediaFrames(
+          project,
+          timeUs,
+          3,
+          450_000,
+          (id) => MediaEngine.getFrameStepUs(id),
+        );
+        for (const target of upcoming) {
+          if (MediaEngine.hasSession(target.assetId)) {
+            MediaEngine.prefetchFrame(target.assetId, target.sourceTimeUs, {
+              maxDimension: decodeMaxDim,
+            });
+          }
+        }
+      }
     };
 
     const pump = async () => {
@@ -160,17 +301,49 @@ export default function VideoPreview() {
       }
     };
 
+    triggerRepaintRef.current = () => {
+      queuedUs = useEditorStore.getState().playheadUs;
+      void pump();
+    };
+
     const unsubscribe = useEditorStore.subscribe((state, prev) => {
-      if (state.playheadUs === prev.playheadUs && state.project === prev.project) return;
+      const playheadChanged = state.playheadUs !== prev.playheadUs;
+      const projectChanged = state.project !== prev.project;
+      const playbackStopped = prev.isPlaying && !state.isPlaying;
+
+      if (!playheadChanged && !projectChanged && !playbackStopped) return;
+
+      if (playbackStopped) {
+        // Snap back to crisp full-DPR resolution on pause and stop speculative
+        // lookahead decoding immediately.
+        adaptiveFactor = 1;
+        renderEmaMs = 0;
+        MediaEngine.cancelPrefetch();
+      } else if (
+        playheadChanged &&
+        lastRequestedUs >= 0 &&
+        (state.playheadUs < lastRequestedUs || state.playheadUs - lastRequestedUs > 500_000)
+      ) {
+        // Non-monotonic seek / fast scrub: cancel stale prefetches so decoders
+        // serve the new scrub position immediately.
+        MediaEngine.cancelPrefetch();
+      }
+
+      lastRequestedUs = state.playheadUs;
       queuedUs = state.playheadUs;
       void pump();
     });
 
     // Initial paint.
     queuedUs = useEditorStore.getState().playheadUs;
+    lastRequestedUs = queuedUs;
     void pump();
 
-    return unsubscribe;
+    return () => {
+      triggerRepaintRef.current = null;
+      MediaEngine.cancelPrefetch();
+      unsubscribe();
+    };
   }, []);
 
   const togglePlay = useCallback(() => playbackController.toggle(), []);
@@ -255,8 +428,6 @@ export default function VideoPreview() {
         >
           <canvas
             ref={canvasRef}
-            width={project.canvas.width}
-            height={project.canvas.height}
             className="block h-full w-full"
           />
 

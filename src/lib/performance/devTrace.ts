@@ -1,12 +1,23 @@
+import { MediaEngine, type MediaEnginePerfStats } from "../media/MediaEngine";
+
 export type PerformanceMetric =
   | "react-commit"
   | "scrub-visual"
   | "preview-render"
+  | "preview-paint"
   | "preview-latency"
   | "long-task";
 
 type Sample = { durationMs: number; at: number };
-type Report = Record<PerformanceMetric, Summary>;
+type Counters = {
+  framesPainted: number;
+  framesSkipped: number;
+  lastRenderScale: number;
+};
+type Report = Record<PerformanceMetric, Summary> & {
+  preview: Counters;
+  media: MediaEnginePerfStats;
+};
 
 type Summary = {
   count: number;
@@ -20,6 +31,11 @@ type Summary = {
 const MAX_SAMPLES = 300;
 const samples = new Map<PerformanceMetric, Sample[]>();
 const pendingInteractions = new Map<PerformanceMetric, number>();
+const counters: Counters = {
+  framesPainted: 0,
+  framesSkipped: 0,
+  lastRenderScale: 1,
+};
 
 function addSample(metric: PerformanceMetric, durationMs: number): void {
   const metricSamples = samples.get(metric) ?? [];
@@ -31,6 +47,15 @@ function addSample(metric: PerformanceMetric, durationMs: number): void {
 export function recordPerformance(metric: PerformanceMetric, durationMs: number): void {
   if (!Number.isFinite(durationMs) || durationMs < 0) return;
   addSample(metric, durationMs);
+}
+
+export function recordPreviewFramePainted(renderScale: number): void {
+  counters.framesPainted++;
+  counters.lastRenderScale = renderScale;
+}
+
+export function recordPreviewFrameSkipped(): void {
+  counters.framesSkipped++;
 }
 
 export function beginPerformanceInteraction(metric: PerformanceMetric): void {
@@ -69,17 +94,26 @@ export function getPerformanceReport(): Report {
     "react-commit",
     "scrub-visual",
     "preview-render",
+    "preview-paint",
     "preview-latency",
     "long-task",
   ];
-  return Object.fromEntries(
+  const metricSummaries = Object.fromEntries(
     metrics.map((metric) => [metric, summarize(samples.get(metric) ?? [])]),
-  ) as Report;
+  ) as Record<PerformanceMetric, Summary>;
+  return {
+    ...metricSummaries,
+    preview: { ...counters },
+    media: MediaEngine.getPerfStats(),
+  };
 }
 
 export function resetPerformanceReport(): void {
   samples.clear();
   pendingInteractions.clear();
+  counters.framesPainted = 0;
+  counters.framesSkipped = 0;
+  MediaEngine.resetPerfStats();
 }
 
 export function installPerformanceMonitor(): void {

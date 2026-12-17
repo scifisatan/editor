@@ -823,15 +823,32 @@ export default function MobileScrubber() {
 }
 
 /**
- * The parts of the scrubber that move every playback frame, split out so
- * only they re-render — not the clips, filmstrips and waveforms around them.
+ * The parts of the scrubber that move every playback frame.
+ * Driven imperatively via a direct store subscription + GPU translate3d so
+ * playback triggers zero React re-renders or layout reflows on mobile.
  */
 function PlayheadNeedle({ pxPerSec, children }: { pxPerSec: number; children: React.ReactNode }) {
-  const playheadUs = useEditorStore((s) => s.playheadUs);
+  const needleRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const sync = (playheadUs: number) => {
+      if (!needleRef.current) return;
+      const x = (playheadUs / 1e6) * pxPerSec;
+      needleRef.current.style.transform = `translate3d(${x}px, 0, 0) translateX(-50%)`;
+    };
+    sync(useEditorStore.getState().playheadUs);
+    return useEditorStore.subscribe((state, prev) => {
+      if (state.playheadUs === prev.playheadUs) return;
+      sync(state.playheadUs);
+    });
+  }, [pxPerSec]);
+
+  const initialX = (useEditorStore.getState().playheadUs / 1e6) * pxPerSec;
   return (
     <div
-      className="pointer-events-none absolute top-0 bottom-0 z-40 w-5 -translate-x-1/2 flex justify-center"
-      style={{ left: (playheadUs / 1e6) * pxPerSec }}
+      ref={needleRef}
+      className="pointer-events-none absolute top-0 bottom-0 left-0 z-40 w-5 flex justify-center will-change-transform"
+      style={{ transform: `translate3d(${initialX}px, 0, 0) translateX(-50%)` }}
     >
       {children}
     </div>

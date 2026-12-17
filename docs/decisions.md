@@ -133,6 +133,30 @@ word timings driving highlight animation, one shared style — and are not
 text overlays. A future "Convert to text" per segment would be one-way: the
 line loses word highlights and stops following the shared style.
 
+### D-011 · Off-main-thread decode pool + adaptive `renderScale` over OffscreenCanvas transfer (2026-12-17)
+**Status:** active · **Invariants:** `INV-RENDER-001`, `INV-RENDER-002`, `INV-RES-003`, `INV-LAYER-002`
+
+Multi-layered preview playback lagged because all N video layers demuxed and
+decoded full-resolution frames synchronously on the main thread, rasterized
+onto a full 1080×1920 backing canvas at 60–120Hz, and suffered from a cache-key
+mismatch (`onFrame` wrote raw timestamps while lookups read quantized keys) and
+global `frameCache.clear()` on session teardown.
+
+We chose a **parallel `DecodeWorkerPool`** (`decode.worker.ts`, up to 4 workers
+with least-loaded per-asset affinity, preview-bounded `createImageBitmap`
+resize, and zero-copy `Transferable` handoff) paired with **adaptive
+stage-matched `renderScale`** inside the shared `renderProject()` compositor
+and **visual frame-signature skipping** (`frameSignature.ts`), rather than
+`canvas.transferControlToOffscreen()`.
+
+**Why not `transferControlToOffscreen()`:** transferred canvases break React
+StrictMode double-mount unless the `<canvas>` element is manually replaced,
+cannot inherit `document.fonts` without mirroring every `@font-face` into
+worker scope, and still stall whenever decode itself is main-thread bound.
+Keeping compositing on the main-thread canvas at stage resolution (4–9× fewer
+pixels per layer) while moving demux/decode/resize/lookahead-prefetch off the
+main thread eliminates the dominant bottleneck with zero WYSIWYG risk.
+
 ## Surprise ledger
 
 Format: **S-nnn · what surprised you · what is actually true · where it is now

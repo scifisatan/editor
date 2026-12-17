@@ -21,7 +21,12 @@ import type { MediaAsset, MediaAssetMetadata } from "../editor/model/types";
 import { secondsToUs, usToSeconds, uid, DEFAULT_IMAGE_DURATION_US } from "../editor/model/defaults";
 import { MediaError } from "./errors";
 import { LruCache } from "./FrameCache";
-import { SequentialFrameReader } from "./SequentialFrameReader";
+import {
+  SequentialFrameReader,
+  computeResizeDimensions,
+  videoSampleToBitmap,
+} from "./SequentialFrameReader";
+import { DecodeWorkerPool, type DecodePoolStats } from "./DecodeWorkerPool";
 
 interface AssetSession {
   input: Input;
@@ -29,30 +34,90 @@ interface AssetSession {
   audioTrack: InputAudioTrack | null;
   videoSink: VideoSampleSink | null;
   audioBufferSink: AudioBufferSink | null;
-  /** Frame duration in µs, resolved lazily from packet stats (M1). */
+  /** Frame duration in µs, resolved lazily or from worker open. */
   frameStepUs: number | null;
 }
 
-const FRAME_CACHE_CAPACITY = 120;
+/**
+ * 192 MiB decoded RGBA bitmap budget across all cached preview frames.
+ * Bounding by pixel bytes instead of raw entry count prevents 4K footage from
+ * exhausting GPU/RAM while allowing 200+ preview-sized frames across multiple
+ * layers to stay hot in memory.
+ */
+const FRAME_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+/** Default ceiling for still-image overlays in preview (export reads raw File). */
+const PREVIEW_IMAGE_MAX_DIM = 1920;
+const DEFAULT_FRAME_STEP_US = 33_333;
+
+function estimateBitmapBytes(bmp: ImageBitmap): number {
+  return Math.max(1, (bmp.width || 1) * (bmp.height || 1) * 4);
+}
+
+export interface MediaEnginePerfStats {
+  cacheHits: number;
+  cacheMisses: number;
+  cacheEntries: number;
+  cacheBytes: number;
+  pool: DecodePoolStats;
+}
+
+export interface RequestFrameOptions {
+  /** Upper bound on decoded bitmap's longest edge (px) for preview speed. */
+  maxDimension?: number;
+}
 
 /** Decodes frames sequentially from one asset's video track. */
 
 class MediaEngineImpl {
   private sessions = new Map<string, AssetSession>();
-  private frameCache = new LruCache<ImageBitmap>(FRAME_CACHE_CAPACITY, (bmp) => bmp.close());
+  private frameCache = new LruCache<ImageBitmap>(
+    FRAME_CACHE_MAX_BYTES,
+    (bmp) => bmp.close(),
+    estimateBitmapBytes,
+  );
   private readers = new Map<string, SequentialFrameReader>();
+  private workerPool = new DecodeWorkerPool();
+  /** Coalesces concurrent requests for the exact same quantized frame key. */
+  private inFlight = new Map<string, Promise<ImageBitmap | null>>();
   /** Decoded still images (one bitmap per image asset; time-independent). */
   private images = new Map<string, ImageBitmap>();
+  private cacheHits = 0;
+  private cacheMisses = 0;
 
   // -------------------------------------------------------------------------
   // Session management
   // -------------------------------------------------------------------------
 
-  async createSession(assetId: string, file: File): Promise<void> {
+  async createSession(
+    assetId: string,
+    file: File,
+    options?: { enableWorker?: boolean; previewMaxDimension?: number },
+  ): Promise<void> {
     if (this.sessions.has(assetId) || this.images.has(assetId)) return;
     if (isImageFile(file)) {
-      // Still images skip the demuxer entirely: decode once, keep forever.
-      this.images.set(assetId, await createImageBitmap(file));
+      // Still images skip the demuxer entirely: decode once (bounded for
+      // preview so 12MP photos don't stall every composite pass), keep forever.
+      const raw = await createImageBitmap(file);
+      const resize = computeResizeDimensions(
+        raw.width,
+        raw.height,
+        PREVIEW_IMAGE_MAX_DIM,
+      );
+      if (resize) {
+        try {
+          const scaled = await createImageBitmap(raw, {
+            resizeWidth: resize.resizeWidth,
+            resizeHeight: resize.resizeHeight,
+            resizeQuality: "high",
+          });
+          raw.close();
+          this.images.set(assetId, scaled);
+        } catch {
+          this.images.set(assetId, raw);
+        }
+      } else {
+        this.images.set(assetId, raw);
+      }
       return;
     }
     const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
@@ -75,14 +140,27 @@ class MediaEngineImpl {
       audioTrack = null;
     }
 
-    this.sessions.set(assetId, {
+    const session: AssetSession = {
       input,
       videoTrack,
       audioTrack,
       videoSink: videoTrack ? new VideoSampleSink(videoTrack) : null,
       audioBufferSink: audioTrack ? new AudioBufferSink(audioTrack) : null,
       frameStepUs: null,
-    });
+    };
+    this.sessions.set(assetId, session);
+
+    // Boot off-main-thread decode worker asynchronously for real video sessions
+    // (skip for ephemeral probe sessions).
+    if (videoTrack && options?.enableWorker !== false && this.workerPool.isAvailable) {
+      void this.workerPool
+        .openAsset(assetId, file, options?.previewMaxDimension)
+        .then((res) => {
+          if (res && session.frameStepUs === null) {
+            session.frameStepUs = res.frameStepUs;
+          }
+        });
+    }
   }
 
   destroySession(assetId: string): void {
@@ -94,10 +172,17 @@ class MediaEngineImpl {
     }
     const session = this.sessions.get(assetId);
     if (!session) return;
+    this.workerPool.closeAsset(assetId);
     this.readers.get(assetId)?.close();
     this.readers.delete(assetId);
     this.sessions.delete(assetId);
-    this.frameCache.clear();
+    // Evict ONLY this asset's cached frames so probing or removing one asset
+    // never wipes warm frames belonging to every other layer.
+    const prefix = `${assetId}:`;
+    this.frameCache.deleteByPrefix(prefix);
+    for (const key of [...this.inFlight.keys()]) {
+      if (key.startsWith(prefix)) this.inFlight.delete(key);
+    }
   }
 
   getSession(assetId: string): AssetSession {
@@ -112,6 +197,37 @@ class MediaEngineImpl {
 
   isImageAsset(assetId: string): boolean {
     return this.images.has(assetId);
+  }
+
+  /** Known frame duration (µs) for an asset, or a 30fps default before stats resolve. */
+  getFrameStepUs(assetId: string): number {
+    const s = this.sessions.get(assetId);
+    return s?.frameStepUs ?? DEFAULT_FRAME_STEP_US;
+  }
+
+  /** Synchronous cache lookup — returns a bitmap only if already decoded & cached. */
+  getCachedFrame(assetId: string, sourceTimeUs: number): ImageBitmap | null {
+    const image = this.images.get(assetId);
+    if (image) return image;
+    const s = this.sessions.get(assetId);
+    if (!s || !s.videoSink) return null;
+    const key = this.cacheKeyFor(assetId, sourceTimeUs, s.frameStepUs ?? DEFAULT_FRAME_STEP_US);
+    return this.frameCache.get(key) ?? null;
+  }
+
+  getPerfStats(): MediaEnginePerfStats {
+    return {
+      cacheHits: this.cacheHits,
+      cacheMisses: this.cacheMisses,
+      cacheEntries: this.frameCache.size,
+      cacheBytes: this.frameCache.weight,
+      pool: this.workerPool.getStats(),
+    };
+  }
+
+  resetPerfStats(): void {
+    this.cacheHits = 0;
+    this.cacheMisses = 0;
   }
 
   // -------------------------------------------------------------------------
@@ -135,7 +251,7 @@ class MediaEngineImpl {
       }
     }
     const tmpId = uid("probe-");
-    await this.createSession(tmpId, file);
+    await this.createSession(tmpId, file, { enableWorker: false });
     try {
       const s = this.getSession(tmpId);
       const durationSec = await s.input.computeDuration();
@@ -268,12 +384,110 @@ class MediaEngineImpl {
   // Frame access (preview playback + scrubbing)
   // -------------------------------------------------------------------------
 
-  async requestFrame(assetId: string, sourceTimeUs: number): Promise<ImageBitmap | null> {
+  private cacheKeyFor(assetId: string, sourceTimeUs: number, frameStepUs: number): string {
+    const bucket = Math.max(1, frameStepUs);
+    const quantizedUs = Math.round(sourceTimeUs / bucket) * bucket;
+    return `${assetId}:${quantizedUs}`;
+  }
+
+  private async ensureFrameStepUs(s: AssetSession): Promise<number> {
+    if (s.frameStepUs !== null) return s.frameStepUs;
+    try {
+      const stats = await s.videoTrack!.computePacketStats(30);
+      s.frameStepUs =
+        stats.averagePacketRate > 0
+          ? Math.round(1e6 / stats.averagePacketRate)
+          : DEFAULT_FRAME_STEP_US;
+    } catch {
+      s.frameStepUs = DEFAULT_FRAME_STEP_US;
+    }
+    return s.frameStepUs;
+  }
+
+  private decodeAndCache(
+    assetId: string,
+    s: AssetSession,
+    sourceTimeUs: number,
+    cacheKey: string,
+    bucket: number,
+    priority: "render" | "prefetch",
+    maxDimension?: number,
+  ): Promise<ImageBitmap | null> {
+    const run = (async (): Promise<ImageBitmap | null> => {
+      let bitmap: ImageBitmap | null = null;
+
+      if (this.workerPool.hasAsset(assetId)) {
+        bitmap = await this.workerPool.readFrame(assetId, sourceTimeUs, {
+          maxDimension,
+          priority,
+        });
+      }
+
+      // Fallback to main-thread SequentialFrameReader if workers are disabled
+      // or if the worker failed to open/decode this asset.
+      if (!bitmap && priority === "render" && !this.workerPool.hasAsset(assetId)) {
+        if (!this.sessions.has(assetId) || !s.videoSink) return null;
+        let reader = this.readers.get(assetId);
+        if (!reader) {
+          reader = new SequentialFrameReader(s.videoSink, { maxDimension });
+          this.readers.set(assetId, reader);
+        } else if (maxDimension !== undefined) {
+          reader.setMaxDimension(maxDimension);
+        }
+
+        // Never overwrite a cached key (INV-RES-003). Quantize evicted
+        // timestamps with the exact same bucket as lookups so buffered frames
+        // actually produce cache hits instead of unreachable zombie entries.
+        bitmap = await reader.readAt(
+          sourceTimeUs,
+          (tsUs, bmp) => {
+            const key = this.cacheKeyFor(assetId, tsUs, bucket);
+            if (!this.sessions.has(assetId) || this.frameCache.has(key)) {
+              bmp.close();
+            } else {
+              this.frameCache.set(key, bmp);
+            }
+          },
+          (t) => this.decodeExactFrame(assetId, t, maxDimension),
+        );
+      }
+
+      if (!bitmap) return null;
+      if (!this.sessions.has(assetId)) {
+        bitmap.close();
+        return null;
+      }
+      const raced = this.frameCache.get(cacheKey);
+      if (raced) {
+        bitmap.close();
+        return raced;
+      }
+      this.frameCache.set(cacheKey, bitmap);
+      return bitmap;
+    })();
+
+    this.inFlight.set(cacheKey, run);
+    void run.finally(() => {
+      if (this.inFlight.get(cacheKey) === run) {
+        this.inFlight.delete(cacheKey);
+      }
+    });
+    return run;
+  }
+
+  async requestFrame(
+    assetId: string,
+    sourceTimeUs: number,
+    options?: RequestFrameOptions,
+  ): Promise<ImageBitmap | null> {
     // Still images are time-independent: always hand back the SAME cached
     // bitmap. Preview hosts never close resolved frames (the cache owns its
     // bitmaps), so sharing is safe — and cloning per frame would leak.
     const image = this.images.get(assetId);
-    if (image) return image;
+    if (image) {
+      this.cacheHits++;
+      return image;
+    }
     const s = this.getSession(assetId);
     if (!s.videoSink) return null;
 
@@ -281,78 +495,80 @@ class MediaEngineImpl {
     // times from rAF accumulation are effectively unique floats — without
     // quantization, cache lookups almost never hit and the LRU fills with
     // entries nothing will ever read again.
-    if (s.frameStepUs === null) {
-      try {
-        const stats = await s.videoTrack!.computePacketStats(30);
-        s.frameStepUs = stats.averagePacketRate > 0
-          ? Math.round(1e6 / stats.averagePacketRate)
-          : 33_333;
-      } catch {
-        s.frameStepUs = 33_333;
-      }
-    }
-    const bucket = Math.max(1, s.frameStepUs);
-    const quantizedUs = Math.round(sourceTimeUs / bucket) * bucket;
-    const cacheKey = `${assetId}:${quantizedUs}`;
+    const bucket = await this.ensureFrameStepUs(s);
+    const cacheKey = this.cacheKeyFor(assetId, sourceTimeUs, bucket);
     const cached = this.frameCache.get(cacheKey);
-    if (cached) return cached;
-
-    let reader = this.readers.get(assetId);
-    if (!reader) {
-      reader = new SequentialFrameReader(s.videoSink);
-      this.readers.set(assetId, reader);
+    if (cached) {
+      this.cacheHits++;
+      return cached;
     }
 
-    // Never overwrite a cached key. The clone served for a time and the
-    // buffered frame later evicted for it routinely share a key, and two
-    // clips on one asset race for the same one. Replacing would orphan a
-    // bitmap the cache can no longer close (INV-RES-003), and closing the old
-    // entry instead could pull a frame out from under a render mid-paint.
-    // Whichever bitmap arrives second is unshared, so close that one.
-    const bitmap = await reader.readAt(
+    const pending = this.inFlight.get(cacheKey);
+    if (pending) {
+      this.cacheHits++;
+      return pending;
+    }
+
+    this.cacheMisses++;
+    return this.decodeAndCache(
+      assetId,
+      s,
       sourceTimeUs,
-      (tsUs, bmp) => {
-        const key = `${assetId}:${tsUs}`;
-        if (this.frameCache.has(key)) bmp.close();
-        else this.frameCache.set(key, bmp);
-      },
-      (t) => this.decodeExactFrame(assetId, t),
+      cacheKey,
+      bucket,
+      "render",
+      options?.maxDimension,
     );
-    if (!bitmap) return null;
-    const raced = this.frameCache.get(cacheKey);
-    if (raced) {
-      bitmap.close();
-      return raced;
-    }
-    this.frameCache.set(cacheKey, bitmap);
-    return bitmap;
+  }
+
+  /**
+   * Speculatively warms a future video frame on a background decode worker so
+   * upcoming playback frames (and newly entering overlay clips) become
+   * synchronous cache hits when the playhead reaches them.
+   */
+  prefetchFrame(
+    assetId: string,
+    sourceTimeUs: number,
+    options?: RequestFrameOptions,
+  ): void {
+    if (this.images.has(assetId) || !this.workerPool.hasAsset(assetId)) return;
+    const s = this.sessions.get(assetId);
+    if (!s || !s.videoSink) return;
+    const bucket = s.frameStepUs ?? DEFAULT_FRAME_STEP_US;
+    const cacheKey = this.cacheKeyFor(assetId, sourceTimeUs, bucket);
+    if (this.frameCache.has(cacheKey) || this.inFlight.has(cacheKey)) return;
+    void this.decodeAndCache(
+      assetId,
+      s,
+      sourceTimeUs,
+      cacheKey,
+      bucket,
+      "prefetch",
+      options?.maxDimension,
+    );
+  }
+
+  /** Cancels queued speculative prefetches (call on pause or scrub seek). */
+  cancelPrefetch(assetId?: string): void {
+    this.workerPool.cancelPrefetch(assetId);
   }
 
   /** Decode a single frame via keyframe seek. */
-  async decodeExactFrame(assetId: string, sourceTimeUs: number): Promise<ImageBitmap | null> {
+  async decodeExactFrame(
+    assetId: string,
+    sourceTimeUs: number,
+    maxDimension?: number,
+  ): Promise<ImageBitmap | null> {
     const s = this.getSession(assetId);
     if (!s.videoSink) return null;
     const sample = await s.videoSink.getSample(usToSeconds(sourceTimeUs));
     if (!sample) return null;
     try {
-      return await videoSampleToBitmap(sample);
+      return await videoSampleToBitmap(sample, maxDimension, "medium");
     } catch {
       return null;
     } finally {
       sample.close();
-    }
-  }
-}
-
-async function videoSampleToBitmap(
-  sample: import("mediabunny").VideoSample,
-): Promise<ImageBitmap> {
-  const source = sample.toCanvasImageSource();
-  try {
-    return await createImageBitmap(source as ImageBitmapSource);
-  } finally {
-    if (typeof VideoFrame !== "undefined" && source instanceof VideoFrame) {
-      source.close();
     }
   }
 }

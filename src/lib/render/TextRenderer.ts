@@ -10,17 +10,27 @@ export type AnyCanvasCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingCo
 
 const DEFAULT_MAX_WIDTH_FRACTION = 0.86;
 
-interface LaidOutWord {
+interface MeasuredWord {
   text: string;
   x: number; // relative to line left
   width: number;
-  word?: CaptionWord;
+  wordIndex: number;
 }
 
-interface LaidOutLine {
-  words: LaidOutWord[];
+interface MeasuredLine {
+  words: MeasuredWord[];
   width: number;
+  text: string;
 }
+
+interface CachedLayout {
+  lines: MeasuredLine[];
+  maxLineWidth: number;
+}
+
+const MAX_LAYOUT_CACHE_PER_CTX = 256;
+/** Per-context layout cache: avoids re-running `ctx.measureText` on every word every frame. */
+const layoutCacheByCtx = new WeakMap<object, Map<string, CachedLayout>>();
 
 function fontString(family: string, weight: number, sizePx: number): string {
   return `${weight} ${sizePx}px ${family}`;
@@ -30,37 +40,59 @@ function transform(text: string, mode?: "none" | "uppercase"): string {
   return mode === "uppercase" ? text.toUpperCase() : text;
 }
 
-function layoutWords(
+function getCachedLayout(
   ctx: AnyCanvasCtx,
-  rawWords: string[],
+  font: string,
+  text: string,
   maxWidthPx: number,
-  spaceWidth: number,
-  words?: CaptionWord[],
-): LaidOutLine[] {
-  const lines: LaidOutLine[] = [];
-  let line: LaidOutWord[] = [];
+): CachedLayout {
+  let cache = layoutCacheByCtx.get(ctx as unknown as object);
+  if (!cache) {
+    cache = new Map();
+    layoutCacheByCtx.set(ctx as unknown as object, cache);
+  }
+  const key = `${font}|${Math.round(maxWidthPx * 10)}|${text}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+
+  const spaceWidth = ctx.measureText(" ").width;
+  const rawWords = text.split(/\s+/).filter(Boolean);
+  const lines: MeasuredLine[] = [];
+  let line: MeasuredWord[] = [];
   let lineWidth = 0;
+  let maxLineWidth = 0;
 
   const pushLine = () => {
     if (line.length === 0) return;
+    const width = lineWidth - spaceWidth; // trailing space removed
+    if (width > maxLineWidth) maxLineWidth = width;
     lines.push({
       words: line,
-      width: lineWidth - spaceWidth, // trailing space removed
+      width,
+      text: line.map((w) => w.text).join(" "),
     });
     line = [];
     lineWidth = 0;
   };
 
-  rawWords.forEach((raw, i) => {
+  for (let i = 0; i < rawWords.length; i++) {
+    const raw = rawWords[i];
     const w = ctx.measureText(raw).width;
     if (line.length > 0 && lineWidth + w > maxWidthPx) {
       pushLine();
     }
-    line.push({ text: raw, x: lineWidth, width: w, word: words?.[i] });
+    line.push({ text: raw, x: lineWidth, width: w, wordIndex: i });
     lineWidth += w + spaceWidth;
-  });
+  }
   pushLine();
-  return lines;
+
+  const layout: CachedLayout = { lines, maxLineWidth };
+  if (cache.size >= MAX_LAYOUT_CACHE_PER_CTX) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, layout);
+  return layout;
 }
 
 function roundRect(
@@ -113,15 +145,19 @@ export function drawCaption(
 ): void {
   const fontSizePx = Math.max(8, style.fontSize * canvasH);
   const fontWeight = style.fontWeight ?? 700;
+  const font = fontString(style.fontFamily, fontWeight, fontSizePx);
   ctx.save();
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
-  ctx.font = fontString(style.fontFamily, fontWeight, fontSizePx);
+  ctx.font = font;
 
-  const spaceWidth = ctx.measureText(" ").width;
-  const rawWords = transform(text, style.textTransform).split(/\s+/).filter(Boolean);
+  const transformedText = transform(text, style.textTransform);
   const maxWidthPx = canvasW * DEFAULT_MAX_WIDTH_FRACTION;
-  const lines = layoutWords(ctx, rawWords, maxWidthPx, spaceWidth, words);
+  const { lines, maxLineWidth } = getCachedLayout(ctx, font, transformedText, maxWidthPx);
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
 
   const lineHeight = fontSizePx * 1.22;
   const totalHeight = lines.length * lineHeight;
@@ -132,7 +168,7 @@ export function drawCaption(
   if (style.backgroundColor) {
     const padX = style.backgroundPadding?.x ?? (style.backgroundCornerRadius ? 24 : 0);
     const padY = style.backgroundPadding?.y ?? (style.backgroundCornerRadius ? 14 : 0);
-    const boxW = Math.max(...lines.map((l) => l.width)) + padX * 2;
+    const boxW = maxLineWidth + padX * 2;
     const boxH = totalHeight + padY * 2;
     ctx.fillStyle = style.backgroundColor;
     roundRect(ctx, canvasW / 2 - boxW / 2, top - padY, boxW, boxH, style.backgroundCornerRadius ?? 0);
@@ -145,14 +181,28 @@ export function drawCaption(
 
   const nowUs = opts.localTimeUs;
   const anim = style.animation ?? "none";
+  const hasStroke = !!(style.strokeColor && style.strokeWidth);
 
-  lines.forEach((line, li) => {
+  // Set shared text properties ONCE outside the word loop instead of
+  // re-parsing `ctx.font` on every word every frame.
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (hasStroke) {
+    ctx.lineWidth = style.strokeWidth!;
+    ctx.strokeStyle = style.strokeColor!;
+    ctx.lineJoin = "round";
+  }
+
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
     const lineTop = top + li * lineHeight;
     const startX = canvasW / 2 - line.width / 2;
 
-    for (const laid of line.words) {
-      const isActive = !!laid.word && nowUs >= laid.word.startUs && nowUs < laid.word.endUs;
-      const isPast = !!laid.word && nowUs >= laid.word.endUs;
+    for (let wi = 0; wi < line.words.length; wi++) {
+      const laid = line.words[wi];
+      const wordTiming = words?.[laid.wordIndex];
+      const isActive = !!wordTiming && nowUs >= wordTiming.startUs && nowUs < wordTiming.endUs;
+      const isPast = !!wordTiming && nowUs >= wordTiming.endUs;
 
       let color = style.color;
       let scale = 1;
@@ -176,22 +226,16 @@ export function drawCaption(
 
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.scale(scale, scale);
-      ctx.font = fontString(style.fontFamily, fontWeight, fontSizePx);
+      if (scale !== 1) ctx.scale(scale, scale);
       ctx.fillStyle = color;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
 
-      if (style.strokeColor && style.strokeWidth) {
-        ctx.lineWidth = style.strokeWidth;
-        ctx.strokeStyle = style.strokeColor;
-        ctx.lineJoin = "round";
+      if (hasStroke) {
         ctx.strokeText(laid.text, 0, 0);
       }
       ctx.fillText(laid.text, 0, 0);
       ctx.restore();
     }
-  });
+  }
 
   ctx.restore();
 }
@@ -208,6 +252,7 @@ export function drawTextOverlay(
   localTimeUs: number,
 ): void {
   const fontSizePx = Math.max(8, overlay.style.fontSize * canvasH);
+  const font = fontString(overlay.style.fontFamily, overlay.style.fontWeight, fontSizePx);
   ctx.save();
 
   // Entrance animation (first 350ms).
@@ -233,33 +278,40 @@ export function drawTextOverlay(
 
   ctx.globalAlpha *= alpha;
   ctx.translate(canvasW * overlay.position.x, canvasH * overlay.position.y + offsetY);
-  ctx.scale(scale, scale);
+  if (scale !== 1) ctx.scale(scale, scale);
 
   ctx.textBaseline = "middle";
-  ctx.font = fontString(overlay.style.fontFamily, overlay.style.fontWeight, fontSizePx);
+  ctx.font = font;
 
   const maxWidthPx = canvasW * (overlay.maxWidth ?? DEFAULT_MAX_WIDTH_FRACTION);
-  const spaceWidth = ctx.measureText(" ").width;
-  const lines = layoutWords(
-    ctx,
-    overlay.text.split(/\s+/).filter(Boolean),
-    maxWidthPx,
-    spaceWidth,
-    undefined,
-  );
+  const { lines, maxLineWidth } = getCachedLayout(ctx, font, overlay.text, maxWidthPx);
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
   const lineHeight = fontSizePx * 1.15;
   const totalH = lines.length * lineHeight;
 
   if (overlay.style.backgroundColor) {
     const padX = 26;
     const padY = 14;
-    const boxW = Math.max(...lines.map((l) => l.width)) + padX * 2;
+    const boxW = maxLineWidth + padX * 2;
     ctx.fillStyle = overlay.style.backgroundColor;
     roundRect(ctx, -boxW / 2, -totalH / 2 - padY, boxW, totalH + padY * 2, 16);
     ctx.fill();
   }
 
-  lines.forEach((line, i) => {
+  const hasStroke = !!(overlay.style.strokeColor && overlay.style.strokeWidth);
+  ctx.textAlign = "left";
+  if (hasStroke) {
+    ctx.lineWidth = overlay.style.strokeWidth!;
+    ctx.strokeStyle = overlay.style.strokeColor!;
+    ctx.lineJoin = "round";
+  }
+  ctx.fillStyle = overlay.style.color;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const cy = -totalH / 2 + i * lineHeight + lineHeight / 2;
     const startX =
       overlay.style.textAlign === "center"
@@ -267,18 +319,13 @@ export function drawTextOverlay(
         : overlay.style.textAlign === "right"
           ? -line.width
           : 0;
-    ctx.textAlign = "left";
-    if (overlay.style.strokeColor && overlay.style.strokeWidth) {
-      ctx.lineWidth = overlay.style.strokeWidth;
-      ctx.strokeStyle = overlay.style.strokeColor;
-      ctx.lineJoin = "round";
-      ctx.strokeText(line.words.map((w) => w.text).join(" "), startX, cy);
+    if (hasStroke) {
+      ctx.strokeText(line.text, startX, cy);
     }
-    ctx.fillStyle = overlay.style.color;
     for (const w of line.words) {
       ctx.fillText(w.text, startX + w.x, cy);
     }
-  });
+  }
 
   ctx.restore();
 }

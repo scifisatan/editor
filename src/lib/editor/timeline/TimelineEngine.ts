@@ -54,13 +54,28 @@ export function getActiveClips(
   return out;
 }
 
+const orderedTracksCache = new WeakMap<
+  TimelineTrack[],
+  { snapshot: TimelineTrack[]; ordered: TimelineTrack[] }
+>();
+
 /** Visual paint order: media (video/image) layers bottom, graphics layers
  *  (captions + text overlays) top. Array order within each group is kept.
  *  The compositor and any future renderer must agree on this. */
 export function renderOrderedTracks(tracks: TimelineTrack[]): TimelineTrack[] {
+  const cached = orderedTracksCache.get(tracks);
+  if (
+    cached &&
+    cached.snapshot.length === tracks.length &&
+    cached.snapshot.every((t, i) => t === tracks[i])
+  ) {
+    return cached.ordered;
+  }
   const rank = (type: TrackType): number =>
     type === "video" ? 0 : type === "audio" ? 2 : 1;
-  return [...tracks].sort((a, b) => rank(a.type) - rank(b.type));
+  const ordered = [...tracks].sort((a, b) => rank(a.type) - rank(b.type));
+  orderedTracksCache.set(tracks, { snapshot: [...tracks], ordered });
+  return ordered;
 }
 
 export function findClip(project: { tracks: TimelineTrack[] }, clipId: string):

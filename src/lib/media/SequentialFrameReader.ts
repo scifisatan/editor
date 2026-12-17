@@ -32,9 +32,55 @@ const BACKWARD_RESTART_US = SERVE_WINDOW_US; // restart when buffer is past this
 const FORWARD_RESTART_US = 600_000; // big forward jump: keyframe seek wins
 const MAX_BUFFER = 16;
 
-async function videoSampleToBitmap(sample: import("mediabunny").VideoSample): Promise<ImageBitmap> {
+export interface SequentialFrameReaderOptions {
+  /**
+   * Optional upper bound on the decoded bitmap's longest edge (px).
+   * Preview readers set this to match the stage so 4K/high-res footage is
+   * downscaled during decode instead of allocating and compositing full-res
+   * textures on every layer. Export omits it to stay full-resolution.
+   */
+  maxDimension?: number;
+  resizeQuality?: ResizeQuality;
+}
+
+/**
+ * Computes exact aspect-preserving target dimensions when `srcW × srcH`
+ * exceeds `maxDimension`, or null when no downscale is needed.
+ */
+export function computeResizeDimensions(
+  srcW: number,
+  srcH: number,
+  maxDimension?: number,
+): { resizeWidth: number; resizeHeight: number } | null {
+  if (!maxDimension || maxDimension <= 0 || srcW <= 0 || srcH <= 0) return null;
+  const longEdge = Math.max(srcW, srcH);
+  if (longEdge <= maxDimension) return null;
+  const scale = maxDimension / longEdge;
+  return {
+    resizeWidth: Math.max(2, Math.round(srcW * scale)),
+    resizeHeight: Math.max(2, Math.round(srcH * scale)),
+  };
+}
+
+export async function videoSampleToBitmap(
+  sample: import("mediabunny").VideoSample,
+  maxDimension?: number,
+  resizeQuality: ResizeQuality = "medium",
+): Promise<ImageBitmap> {
   const source = sample.toCanvasImageSource();
   try {
+    const resize = computeResizeDimensions(
+      sample.displayWidth || 0,
+      sample.displayHeight || 0,
+      maxDimension,
+    );
+    if (resize) {
+      return await createImageBitmap(source as ImageBitmapSource, {
+        resizeWidth: resize.resizeWidth,
+        resizeHeight: resize.resizeHeight,
+        resizeQuality,
+      });
+    }
     return await createImageBitmap(source as ImageBitmapSource);
   } finally {
     if (typeof VideoFrame !== "undefined" && source instanceof VideoFrame) {
@@ -47,6 +93,8 @@ export class SequentialFrameReader {
   private iterator: AsyncGenerator<PulledFrame, void, unknown> | null = null;
   private buffer: PulledFrame[] = [];
   private pendingSeekUs = 0;
+  private maxDimension?: number;
+  private resizeQuality: ResizeQuality;
   /**
    * Re-entrancy lock (H4): the compositor resolves frames via Promise.all,
    * so two clips sharing one asset can call readAt concurrently. readAt
@@ -55,7 +103,18 @@ export class SequentialFrameReader {
    */
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private sink: VideoSampleSink) {}
+  constructor(
+    private sink: VideoSampleSink,
+    options?: SequentialFrameReaderOptions,
+  ) {
+    this.maxDimension = options?.maxDimension;
+    this.resizeQuality = options?.resizeQuality ?? "medium";
+  }
+
+  /** Updates the decode resize ceiling for subsequent frames without resetting the iterator. */
+  setMaxDimension(maxDimension?: number): void {
+    this.maxDimension = maxDimension;
+  }
 
   // -------------------------------------------------------------------------
   // Internals
@@ -70,6 +129,8 @@ export class SequentialFrameReader {
   private wrap(
     raw: AsyncGenerator<import("mediabunny").VideoSample, void, unknown>,
   ): AsyncGenerator<PulledFrame, void, unknown> {
+    const getMaxDim = () => this.maxDimension;
+    const resizeQuality = this.resizeQuality;
     async function* gen() {
       try {
         for (;;) {
@@ -84,7 +145,7 @@ export class SequentialFrameReader {
           const tsUs = Math.round(sample.timestamp * 1e6);
           let bitmap: ImageBitmap;
           try {
-            bitmap = await videoSampleToBitmap(sample);
+            bitmap = await videoSampleToBitmap(sample, getMaxDim(), resizeQuality);
           } catch {
             continue;
           } finally {
