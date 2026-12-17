@@ -1,4 +1,16 @@
-import type { TimelineClip, TimelineTrack, TrackType } from "../model/types";
+import type { AspectRatioId, EditorProject, TimelineClip, TimelineTrack, TrackType } from "../model/types";
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  aspectRatio: AspectRatioId;
+  durationUs: number;
+  clipCount: number;
+  assetCount: number;
+  thumbnail?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface ActiveClip { clip: TimelineClip; track: TimelineTrack; localTimeUs: number; sourceTimeUs: number }
 
@@ -43,4 +55,20 @@ export function projectDurationUs(project: { tracks: TimelineTrack[] }): number 
   let max = 0;
   for (const t of project.tracks) for (const c of t.clips) max = Math.max(max, c.startUs + c.durationUs);
   return max;
+}
+
+export function summarizeProject(project: EditorProject): ProjectSummary {
+  let clipCount = 0;
+  for (const track of project.tracks) clipCount += track.clips.length;
+  return {
+    id: project.id,
+    name: project.name,
+    aspectRatio: project.aspectRatio,
+    durationUs: projectDurationUs(project),
+    clipCount,
+    assetCount: project.mediaAssets.length,
+    thumbnail: project.thumbnail,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+  };
 }

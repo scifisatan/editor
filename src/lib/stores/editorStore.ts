@@ -20,11 +20,12 @@ import {
   trimClip as opTrimClip, trimClipToSide as opTrimClipToSide,
 } from "../editor/timeline/TimelineOperations";
 import { copyClips, pasteClips as opPasteClips, type TimelineClipboard } from "../editor/timeline/TimelineClipboard";
-import { findClip, projectDurationUs } from "../editor/timeline/TimelineEngine";
+import { findClip, projectDurationUs, summarizeProject, type ProjectSummary } from "../editor/timeline/TimelineEngine";
+export type { ProjectSummary };
 import { clampZoom } from "../editor/timeline/TimelineViewport";
 import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
-import { projectRepository } from "../editor/persistence/ProjectRepository";
+import { mediaRepository, projectRepository } from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
 import {
   assetImportCompleted, assetImportFailed, assetImportStarted, captionsMerged, clipAdded,
@@ -42,13 +43,17 @@ export interface Toast { id: string; message: string; action?: ToastAction }
 export interface PhantomLane { trackType: "video" | "audio"; startUs: number; durationUs: number; label: string }
 export interface TimelineDragPreview { clipId: string; sourceTrackId: string; targetTrackId: string; startUs: number; durationUs: number; label: string }
 
+export type AppView = "home" | "editor";
+
 export interface EditorUIState {
+  view: AppView;
   selectedClipId: string | null;
   selectedClipIds: string[];
   playheadUs: number;
   zoom: number;
   isPlaying: boolean;
   workspaceOpen: boolean;
+  inspectorOpen: boolean;
   activeTool: WorkspaceTool;
   textKind: TextKind;
   isExporting: boolean;
@@ -73,6 +78,7 @@ export interface EditorStore extends EditorUIState {
   project: EditorProject;
   past: EditorProject[];
   future: EditorProject[];
+  projectSummaries: ProjectSummary[];
   loaded: boolean;
   browserSupported: boolean;
   generatingCaptions: boolean;
@@ -85,6 +91,14 @@ export interface EditorStore extends EditorUIState {
   loadProject(id: string): Promise<void>;
   resetToNewProject(): void;
   replaceProject(project: EditorProject): void;
+  refreshProjects(): Promise<void>;
+  returnToProjects(): Promise<void>;
+  createNewProject(options?: { name?: string; aspectRatio?: AspectRatioId }): Promise<string>;
+  createProjectFromFiles(files: FileList | File[], aspectRatio?: AspectRatioId): Promise<string>;
+  openProject(id: string): Promise<void>;
+  duplicateProject(id: string, options?: { open?: boolean }): Promise<string | null>;
+  deleteProject(id: string): Promise<void>;
+  renameProjectById(id: string, name: string): Promise<void>;
   execute(command: EditorCommand): void;
   undo(): void;
   redo(): void;
@@ -93,6 +107,8 @@ export interface EditorStore extends EditorUIState {
 
   toggleWorkspace(): void;
   setWorkspaceOpen(open: boolean): void;
+  toggleInspector(): void;
+  setInspectorOpen(open: boolean): void;
   setActiveTool(tool: WorkspaceTool): void;
   setTextKind(kind: TextKind): void;
   setSelectedClip(clipId: string | null): void;
@@ -169,6 +185,7 @@ export interface EditorStore extends EditorUIState {
   generateHooks(input?: { context?: string }): Promise<string[]>;
   generateCTAs(goal: string, customGoal?: string): Promise<string[]>;
   setAspectRatio(aspect: AspectRatioId): void;
+  setCanvasBackground(color: string): void;
   renameProject(name: string): void;
 }
 
@@ -217,14 +234,35 @@ function releaseUnreachableAssets(): void {
 }
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+function upsertSummary(summaries: ProjectSummary[], project: EditorProject): ProjectSummary[] {
+  const next = summarizeProject(project);
+  return [next, ...summaries.filter((s) => s.id !== project.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+async function flushAutosave(): Promise<void> {
+  if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+  const { project } = useEditorStore.getState();
+  try {
+    await projectRepository.save(project);
+    useEditorStore.setState((s) => ({
+      saveState: "saved",
+      lastSavedAt: Date.now(),
+      projectSummaries: upsertSummary(s.projectSummaries, project),
+    }));
+  } catch { /* non-fatal when IndexedDB is unavailable */ }
+}
 function scheduleAutosave(): void {
   if (autosaveTimer) clearTimeout(autosaveTimer);
   useEditorStore.setState({ saveState: "saving" });
   autosaveTimer = setTimeout(async () => {
     autosaveTimer = null;
     try {
-      await projectRepository.save(useEditorStore.getState().project);
-      useEditorStore.setState({ saveState: "saved", lastSavedAt: Date.now() });
+      const { project } = useEditorStore.getState();
+      await projectRepository.save(project);
+      useEditorStore.setState((s) => ({
+        saveState: "saved",
+        lastSavedAt: Date.now(),
+        projectSummaries: upsertSummary(s.projectSummaries, project),
+      }));
     } catch (err) {
       console.warn("[autosave] failed", err);
       useEditorStore.setState({ saveState: "error" });
@@ -261,13 +299,24 @@ export const useEditorStore = create<EditorStore>((set, get) => {
   };
   const resetView = (project: EditorProject) => {
     history.reset(project);
-    set({ project: history.current, past: [], future: [], playheadUs: 0, selectedClipId: null, selectedClipIds: [], toasts: [] });
+    set({
+      view: "editor",
+      project: history.current,
+      past: [],
+      future: [],
+      playheadUs: 0,
+      selectedClipId: null,
+      selectedClipIds: [],
+      toasts: [],
+      projectSummaries: upsertSummary(get().projectSummaries, history.current),
+    });
   };
 
   return {
-    project: history.current, past: [], future: [], loaded: false, browserSupported: true,
+    view: "home",
+    project: history.current, past: [], future: [], projectSummaries: [], loaded: false, browserSupported: true,
     selectedClipId: null, selectedClipIds: [], playheadUs: 0, zoom: 60, layoutMode: "flexible",
-    isPlaying: false, workspaceOpen: true, activeTool: "media", textKind: "headline", isExporting: false,
+    isPlaying: false, workspaceOpen: true, inspectorOpen: true, activeTool: "media", textKind: "headline", isExporting: false,
     toasts: [], saveState: "idle", lastSavedAt: null, generatingCaptions: false, captionMockNotice: false,
     filmstrips: {}, waveforms: {}, dropTargetTrackId: null, timelineDragPreview: null, groupDragDeltaUs: null,
     phantomLane: null, draggingAssetId: null, collapsedTrackIds: [], importQueue: null,
@@ -277,18 +326,195 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       startEditorSession(get().project);
       registerProjectProvider(() => get().project);
       try {
-        const lastId = await projectRepository.getLastProjectId();
-        const saved = lastId ? await projectRepository.load(lastId) : null;
-        if (saved) await hydrateFromSaved(saved, set);
+        const summaries = await projectRepository.listSummaries().catch(() => [] as ProjectSummary[]);
+        set({ view: "home", projectSummaries: summaries, loaded: true, browserSupported: detectCapabilities().webCodecs });
+        return;
       } catch (err) {
         console.warn("[init] restore failed", err);
       }
       set({ loaded: true, browserSupported: detectCapabilities().webCodecs });
     },
 
-    async loadProject(id) {
-      const saved = await projectRepository.load(id);
-      if (saved) await hydrateFromSaved(saved, set);
+    async loadProject(id) { await get().openProject(id); },
+
+    async refreshProjects() {
+      try {
+        const summaries = await projectRepository.listSummaries();
+        set((s) => ({ projectSummaries: s.view === "editor" ? upsertSummary(summaries, s.project) : summaries }));
+      } catch { /* ignore when IDB unavailable */ }
+    },
+
+    async returnToProjects() {
+      playbackController.pause();
+      previewAudio.stop();
+      if (get().view === "editor") await flushAutosave();
+      const summaries = await projectRepository.listSummaries().catch(() => get().projectSummaries);
+      const updatedSummaries = get().view === "editor" ? upsertSummary(summaries, get().project) : summaries;
+      history.reset(createEmptyProject());
+      releaseUnreachableAssets();
+      set({
+        view: "home",
+        projectSummaries: updatedSummaries,
+        selectedClipId: null,
+        selectedClipIds: [],
+        playheadUs: 0,
+        filmstrips: {},
+        waveforms: {},
+        toasts: [],
+        mobileSheetPanel: null,
+      });
+    },
+
+    async createNewProject(options) {
+      playbackController.pause();
+      previewAudio.stop();
+      if (get().view === "editor") await flushAutosave();
+      const existingNames = new Set(get().projectSummaries.map((s) => s.name));
+      let defaultName = options?.name?.trim() || "Untitled edit";
+      if (!options?.name?.trim() && existingNames.has(defaultName)) {
+        let n = 2;
+        while (existingNames.has(`Untitled edit ${n}`)) n++;
+        defaultName = `Untitled edit ${n}`;
+      }
+      const nextProject = createEmptyProject(defaultName, options?.aspectRatio ?? "9:16");
+      history.reset(nextProject);
+      releaseUnreachableAssets();
+      set((s) => ({
+        view: "editor",
+        project: history.current,
+        past: [],
+        future: [],
+        playheadUs: 0,
+        zoom: 60,
+        selectedClipId: null,
+        selectedClipIds: [],
+        collapsedTrackIds: [],
+        filmstrips: {},
+        waveforms: {},
+        toasts: [],
+        projectSummaries: upsertSummary(s.projectSummaries, nextProject),
+        saveState: "saving",
+      }));
+      try {
+        await projectRepository.save(nextProject);
+        set({ saveState: "saved", lastSavedAt: Date.now() });
+      } catch { /* ignore when IDB unavailable */ }
+      return nextProject.id;
+    },
+
+    async createProjectFromFiles(files, aspectRatio = "9:16") {
+      const list = Array.from(files);
+      const cleanName = list[0]?.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 48);
+      const id = await get().createNewProject({ name: cleanName || undefined, aspectRatio });
+      if (list.length > 0) await get().addMainVideo(list);
+      return id;
+    },
+
+    async openProject(id) {
+      if (get().view === "editor" && get().project.id === id) return;
+      playbackController.pause();
+      previewAudio.stop();
+      if (get().view === "editor") await flushAutosave();
+      const saved = await projectRepository.load(id).catch(() => null);
+      if (!saved) return;
+      await hydrateFromSaved(saved, set);
+      releaseUnreachableAssets();
+      set((s) => ({
+        view: "editor",
+        projectSummaries: upsertSummary(s.projectSummaries, history.current),
+        toasts: [],
+      }));
+      void projectRepository.setLastProjectId?.(id)?.catch?.(() => {});
+    },
+
+    async duplicateProject(id, options) {
+      const state = get();
+      const shouldOpen = options?.open ?? state.view === "editor";
+      const source =
+        state.view === "editor" && state.project.id === id
+          ? state.project
+          : await projectRepository.load(id).catch(() => null);
+      if (!source) return null;
+      if (shouldOpen) {
+        playbackController.pause();
+        previewAudio.stop();
+        if (state.view === "editor") await flushAutosave();
+      }
+      const copy: EditorProject = structuredClone(source);
+      const now = Date.now();
+      copy.id = uid("proj-");
+      copy.name = `${source.name.trim() || "Untitled edit"} (Copy)`;
+      copy.createdAt = now;
+      copy.updatedAt = now;
+      if (!shouldOpen) {
+        await projectRepository.saveProjectOnly(copy).catch(() => {});
+        set((s) => ({ projectSummaries: upsertSummary(s.projectSummaries, copy) }));
+        get().showToast(`Duplicated "${source.name}"`);
+        return copy.id;
+      }
+      await projectRepository.save(copy).catch(() => {});
+      await hydrateFromSaved(copy, set);
+      releaseUnreachableAssets();
+      set((s) => ({
+        view: "editor",
+        projectSummaries: upsertSummary(s.projectSummaries, history.current),
+      }));
+      get().showToast(`Duplicated "${source.name}"`);
+      return copy.id;
+    },
+
+    async deleteProject(id) {
+      const state = get();
+      const isActiveInEditor = state.view === "editor" && state.project.id === id;
+      const target = isActiveInEditor ? state.project : await projectRepository.load(id).catch(() => null);
+      if (isActiveInEditor) {
+        playbackController.pause();
+        previewAudio.stop();
+        if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+      }
+      const remainingSummaries = state.projectSummaries.filter((s) => s.id !== id);
+      await projectRepository.delete(id).catch(() => {});
+      if (target && target.mediaAssets.length > 0) {
+        const allSaved = await projectRepository.listAll().catch(() => null);
+        if (allSaved) {
+          const referenced = new Set<string>();
+          for (const p of allSaved) for (const a of p.mediaAssets) referenced.add(a.id);
+          for (const a of target.mediaAssets) {
+            if (!referenced.has(a.id)) void mediaRepository.deleteMedia(a.id).catch(() => {});
+          }
+        }
+      }
+      if (isActiveInEditor) {
+        history.reset(createEmptyProject());
+        set({
+          view: "home",
+          project: history.current,
+          past: [],
+          future: [],
+          playheadUs: 0,
+          selectedClipId: null,
+          selectedClipIds: [],
+          filmstrips: {},
+          waveforms: {},
+          toasts: [],
+          projectSummaries: remainingSummaries,
+        });
+      } else {
+        set({ projectSummaries: remainingSummaries });
+      }
+      releaseUnreachableAssets();
+    },
+
+    async renameProjectById(id, name) {
+      if (get().view === "editor" && get().project.id === id) { get().renameProject(name); return; }
+      const saved = await projectRepository.load(id).catch(() => null);
+      if (!saved) {
+        set((s) => ({ projectSummaries: s.projectSummaries.map((item) => (item.id === id ? { ...item, name, updatedAt: Date.now() } : item)) }));
+        return;
+      }
+      const updated = { ...saved, name, updatedAt: Date.now() };
+      set((s) => ({ projectSummaries: upsertSummary(s.projectSummaries, updated) }));
+      await projectRepository.saveProjectOnly(updated).catch(() => {});
     },
 
     resetToNewProject() {
@@ -298,15 +524,42 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       scheduleAutosave();
     },
 
-    replaceProject(project) { resetView(project); },
-    execute(command) { set(history.execute(command)); scheduleAutosave(); },
-    undo() { const s = history.undo(); if (s) set(s); scheduleAutosave(); },
-    redo() { const s = history.redo(); if (s) set(s); scheduleAutosave(); },
+    replaceProject(project) {
+      history.reset(project);
+      set({
+        view: "editor",
+        project: history.current,
+        past: [],
+        future: [],
+        playheadUs: 0,
+        selectedClipId: null,
+        selectedClipIds: [],
+        toasts: [],
+        projectSummaries: [summarizeProject(history.current)],
+      });
+    },
+    execute(command) {
+      const next = history.execute(command);
+      set((s) => ({ ...next, projectSummaries: upsertSummary(s.projectSummaries, next.project) }));
+      scheduleAutosave();
+    },
+    undo() {
+      const s = history.undo();
+      if (s) set((prev) => ({ ...s, projectSummaries: upsertSummary(prev.projectSummaries, s.project) }));
+      scheduleAutosave();
+    },
+    redo() {
+      const s = history.redo();
+      if (s) set((prev) => ({ ...s, projectSummaries: upsertSummary(prev.projectSummaries, s.project) }));
+      scheduleAutosave();
+    },
     canUndo: () => history.undoDepth > 0,
     canRedo: () => history.redoDepth > 0,
 
     toggleWorkspace: () => set((s) => ({ workspaceOpen: !s.workspaceOpen })),
     setWorkspaceOpen: (open) => set({ workspaceOpen: open }),
+    toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
+    setInspectorOpen: (open) => set({ inspectorOpen: open }),
     setTextKind: (textKind) => set({ textKind }),
     setActiveTool: (tool) => set({ activeTool: tool, workspaceOpen: true }),
     setSelectedClip: (clipId) => set({ selectedClipId: clipId, selectedClipIds: clipId ? [clipId] : [] }),
@@ -356,7 +609,17 @@ export const useEditorStore = create<EditorStore>((set, get) => {
           void mediaLibrary.persist(asset);
           if (asset.metadata.hasAudio) void previewAudio.decodeAsset(asset.id);
           void mediaLibrary.enrich(asset).then(({ filmstrip, waveform }) => {
-            set({ waveforms: { ...get().waveforms, [asset.id]: waveform }, ...(filmstrip ? { filmstrips: { ...get().filmstrips, [asset.id]: filmstrip } } : {}) });
+            const patch: Partial<EditorStore> = {
+              waveforms: { ...get().waveforms, [asset.id]: waveform },
+              ...(filmstrip ? { filmstrips: { ...get().filmstrips, [asset.id]: filmstrip } } : {}),
+            };
+            if (filmstrip?.[0] && !get().project.thumbnail) {
+              history.replace({ ...get().project, thumbnail: filmstrip[0] });
+              patch.project = history.current;
+              patch.projectSummaries = upsertSummary(get().projectSummaries, history.current);
+              scheduleAutosave();
+            }
+            set(patch);
           }).catch((err) => console.warn("[enrich] failed", asset.name, err));
         } catch (err) {
           assetImportFailed(file, err, performance.now() - t0);
@@ -780,14 +1043,31 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       try { return await contentProvider.generateCTAs({ goal: goal as never, customGoal, transcript: transcriptOf(get().project), count: 4 }); }
       catch (err) { console.error("[cta] failed", err); get().showToast("CTA generation failed."); return []; }
     },
-    setAspectRatio: (aspect) => get().execute({ label: "Change aspect ratio", apply(d) { d.aspectRatio = aspect; d.canvas = { ...d.canvas, ...makeCanvas(aspect, d.canvas.fps) }; } }),
-    renameProject(name) { history.replace({ ...get().project, name, updatedAt: Date.now() }); set({ project: history.current }); scheduleAutosave(); },
+    setAspectRatio: (aspect) => get().execute({
+      label: "Change aspect ratio",
+      apply(d) {
+        d.aspectRatio = aspect;
+        const next = makeCanvas(aspect, d.canvas.fps);
+        d.canvas = { ...next, backgroundColor: d.canvas.backgroundColor || next.backgroundColor };
+      },
+    }),
+    setCanvasBackground: (color) => get().execute({
+      label: "Change canvas background",
+      coalesceKey: "canvas-bg",
+      apply(d) { d.canvas = { ...d.canvas, backgroundColor: color }; },
+    }),
+    renameProject(name) {
+      history.replace({ ...get().project, name, updatedAt: Date.now() });
+      set((s) => ({ project: history.current, projectSummaries: upsertSummary(s.projectSummaries, history.current) }));
+      scheduleAutosave();
+    },
   };
 });
 
 async function hydrateFromSaved(saved: EditorProject, set: (partial: Partial<EditorStore>) => void): Promise<void> {
   const { assets, filmstrips, waveforms } = await mediaLibrary.restoreAssets(saved.mediaAssets);
-  const restored = { ...saved, mediaAssets: assets };
+  const firstThumb = saved.thumbnail ?? Object.values(filmstrips).find((s) => s.length > 0)?.[0];
+  const restored = { ...saved, mediaAssets: assets, ...(firstThumb ? { thumbnail: firstThumb } : {}) };
   for (const t of restored.tracks) {
     if (t.type !== "caption") continue;
     for (const c of t.clips) {

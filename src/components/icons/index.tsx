@@ -85,6 +85,15 @@ export const IconLock = mk(<><rect x="5" y="10.4" width="14" height="9.6" rx="2"
 export const IconLockOpen = mk(<><rect x="5" y="10.4" width="14" height="9.6" rx="2" /><path d="M8.2 10.4V7.8a3.8 3.8 0 0 1 7.5-.8M12 14v2.4" /></>);
 export const IconArrowUp = p("M12 19V5M5.8 11.2 12 5l6.2 6.2");
 export const IconArrowDown = p("M12 5v14M18.2 12.8 12 19l-6.2-6.2");
+export const IconArrowLeft = p("M19 12H5M11.2 5.8 5 12l6.2 6.2");
+export const IconGrid = mk(<><rect x="3.5" y="3.5" width="7" height="7" rx="1.6" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.6" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.6" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.6" /></>);
+export const IconSearch = mk(<><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.4 4.4" /></>);
+export const IconSliders = mk(<><path d="M4 7h4m4 0h8M4 12h10m4 0h2M4 17h6m4 0h6" /><circle cx="10" cy="7" r="2" /><circle cx="16" cy="12" r="2" /><circle cx="12" cy="17" r="2" /></>);
+export const IconReset = p("M4.6 10.6A7.6 7.6 0 1 1 6.4 17M4.4 5.2v5.4h5.4");
+export const IconTrimLeft = mk(<><path d="M5 5v14" strokeWidth={2} /><path d="M19 12H9.5m3.5-3.5L9.5 12l3.5 3.5" /></>);
+export const IconTrimRight = mk(<><path d="M19 5v14" strokeWidth={2} /><path d="M5 12h9.5m-3.5-3.5L14.5 12l-3.5 3.5" /></>);
+export const IconEdit = p("M15.8 4.4a2.2 2.2 0 0 1 3.1 3.1L8.4 18l-4.2 1.1L5.3 15 15.8 4.4Z");
+export const IconMore = mk(<><circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" /></>);
 
 export function IconAlignFrame({ align, size = 18, ...rest }: IconProps & { align: "top" | "center" | "bottom" }) {
   const y = align === "top" ? 6.2 : align === "center" ? 10.7 : 15.2;

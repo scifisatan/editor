@@ -5,7 +5,7 @@ import { playbackController } from "@/lib/stores/editorStore";
 import { beginPerformanceInteraction } from "@/lib/performance/devTrace";
 import { RULER_HEIGHT } from "./trackTheme";
 
-const LABEL_FONT = '500 10px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
+const LABEL_FONT = '500 10px "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const STEPS = [100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 15_000_000, 30_000_000, 60_000_000];
 
 export default function TimelineRuler({
@@ -24,12 +24,12 @@ export default function TimelineRuler({
       canvas.height = height * dpr;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "#0e1014";
+    ctx.fillStyle = "#101012";
     ctx.fillRect(0, 0, cssWidth, height);
 
     const endX = durationUs * pxPerUs;
     if (durationUs > 0 && endX < cssWidth) {
-      ctx.fillStyle = "#0b0d11";
+      ctx.fillStyle = "#0b0b0d";
       ctx.fillRect(endX, 0, cssWidth - endX, height);
     }
 
@@ -43,13 +43,13 @@ export default function TimelineRuler({
     for (let t = 0; t <= widthUs; t += minorUs) {
       const x = Math.round(t * pxPerUs) + 0.5;
       const major = t % intervalUs < minorUs / 2;
-      ctx.strokeStyle = major ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.14)";
+      ctx.strokeStyle = major ? "rgba(255,255,255,0.32)" : "rgba(255,255,255,0.12)";
       ctx.beginPath();
       ctx.moveTo(x, major ? height - 9 : height - 5);
       ctx.lineTo(x, height);
       ctx.stroke();
       if (major) {
-        ctx.fillStyle = "#9aa3b2";
+        ctx.fillStyle = "#a1a1aa";
         const sec = t / 1e6;
         const s = sec % 60;
         ctx.fillText(Number.isInteger(s) ? `${Math.floor(sec / 60)}:${String(Math.round(s)).padStart(2, "0")}` : `${sec.toFixed(1)}s`, x + 5, 6);

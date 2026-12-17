@@ -52,5 +52,5 @@ export class CommandHistory {
 
   replace(project: EditorProject): void { this.project = project; }
   reset(project: EditorProject): void { this.project = project; this.past = []; this.future = []; this.lastCoalesceKey = undefined; }
-  private snapshot() { return { project: this.project, past: this.past, future: this.future }; }
+  snapshot() { return { project: this.project, past: [...this.past], future: [...this.future] }; }
 }

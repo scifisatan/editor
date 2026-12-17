@@ -31,9 +31,9 @@ export default function TimelinePlayhead({
   return (
     <div ref={lineRef} className="pointer-events-none absolute left-0 top-0 z-10 w-px bg-primary will-change-transform" style={{ boxShadow: "0 0 6px var(--cobalt-glow)" }}>
       <div
-        className="pointer-events-auto sticky top-0 -ml-[6px] flex w-[13px] cursor-ew-resize items-start justify-center rounded-b-[4px] bg-primary shadow-e1"
+        className="pointer-events-auto sticky top-0 -ml-[6.5px] flex w-[14px] cursor-ew-resize items-start justify-center rounded-t-[2px] rounded-b-[5px] bg-primary shadow-e1"
         title="Drag to scrub"
-        style={{ height: RULER_HEIGHT - 12 }}
+        style={{ height: RULER_HEIGHT - 10 }}
         onPointerDown={(e) => {
           e.preventDefault(); e.stopPropagation();
           playbackController.beginScrub();

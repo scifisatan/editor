@@ -42,8 +42,11 @@ export const defaultTracks = (): TimelineTrack[] => [
   { id: uid("trk-"), type: "audio", name: "Music", clips: [] },
 ];
 
-export const createEmptyProject = (name = "Untitled project"): EditorProject => ({
+export const createEmptyProject = (
+  name = "Untitled project",
+  aspectRatio: AspectRatioId = "9:16",
+): EditorProject => ({
   id: uid("proj-"), name, createdAt: Date.now(), updatedAt: Date.now(),
-  canvas: makeCanvas("9:16"), aspectRatio: "9:16", tracks: defaultTracks(),
+  canvas: makeCanvas(aspectRatio), aspectRatio, tracks: defaultTracks(),
   mediaAssets: [], captionStyleId: "hormozi", captionStyles: createCaptionPresets(),
 });

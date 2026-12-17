@@ -1,15 +1,16 @@
 "use client";
 
-import type { ComponentProps, InputHTMLAttributes, ReactElement, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import { useState, type ComponentProps, type InputHTMLAttributes, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "@/lib/utils";
-import { IconClose, IconSpinner } from "@/components/icons";
+import { IconChevronDown, IconClose, IconSpinner } from "@/components/icons";
 
 export const cx = cn;
 export { cn };
@@ -17,6 +18,8 @@ export const TooltipProvider = TooltipPrimitive.Provider;
 export const Dialog = DialogPrimitive.Root;
 export const DialogClose = DialogPrimitive.Close;
 export const DialogTrigger = DialogPrimitive.Trigger;
+export const Menu = MenuPrimitive.Root;
+export const MenuTrigger = MenuPrimitive.Trigger;
 export const Popover = PopoverPrimitive.Root;
 export const PopoverTrigger = PopoverPrimitive.Trigger;
 export const ContextMenu = ContextMenuPrimitive.Root;
@@ -456,7 +459,94 @@ export function TextArea({ className, ...rest }: TextareaHTMLAttributes<HTMLText
 }
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={cn(CONTROL, "appearance-none px-2.5 py-1.5 text-xs", className)} {...rest}>{children}</select>;
+  return (
+    <div className="relative">
+      <select className={cn(CONTROL, "appearance-none cursor-pointer py-1.5 pl-2.5 pr-8 text-xs", className)} {...rest}>
+        {children}
+      </select>
+      <IconChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-faint" />
+    </div>
+  );
+}
+
+export function Disclosure({
+  title,
+  badge,
+  defaultOpen = false,
+  children,
+  className,
+}: {
+  title: ReactNode;
+  badge?: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className={cn("overflow-hidden rounded-xl border border-line-subtle bg-surface-2/70 transition-colors", open && "border-line", className)}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-3/60"
+      >
+        <IconChevronDown size={13} className={cn("shrink-0 text-ink-faint transition-transform duration-(--dur-2)", !open && "-rotate-90")} />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{title}</span>
+        {badge && <span className="shrink-0">{badge}</span>}
+      </button>
+      {open && <div className="border-t border-line-subtle px-3 py-3">{children}</div>}
+    </div>
+  );
+}
+
+export function MenuPopup({
+  align = "end",
+  sideOffset = 6,
+  className,
+  children,
+}: {
+  align?: "start" | "center" | "end";
+  sideOffset?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <MenuPrimitive.Portal>
+      <MenuPrimitive.Positioner align={align} sideOffset={sideOffset} className="z-50">
+        <MenuPrimitive.Popup
+          data-slot="menu-popup"
+          className={cn(POPUP_SURFACE, "min-w-36 p-1 text-xs", className)}
+        >
+          {children}
+        </MenuPrimitive.Popup>
+      </MenuPrimitive.Positioner>
+    </MenuPrimitive.Portal>
+  );
+}
+
+export function MenuItem({
+  variant = "default",
+  className,
+  children,
+  ...rest
+}: ComponentProps<typeof MenuPrimitive.Item> & { variant?: "default" | "destructive" }) {
+  return (
+    <MenuPrimitive.Item
+      className={cn(
+        "flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium outline-none transition-colors data-highlighted:bg-accent",
+        variant === "destructive" ? "text-danger data-highlighted:bg-danger-soft" : "text-ink",
+        className,
+      )}
+      {...rest}
+    >
+      {children}
+    </MenuPrimitive.Item>
+  );
+}
+
+export function MenuSeparator({ className }: { className?: string }) {
+  return <MenuPrimitive.Separator className={cn("my-1 h-px bg-line-subtle", className)} />;
 }
 
 export function ColorWell({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {

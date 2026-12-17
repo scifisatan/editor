@@ -51,6 +51,7 @@ export interface Transcript { language?: string; segments: TranscriptSegment[] }
 
 export interface EditorProject {
   id: string; name: string; createdAt: number; updatedAt: number;
+  thumbnail?: string;
   canvas: CanvasConfig; aspectRatio: AspectRatioId; tracks: TimelineTrack[];
   mediaAssets: MediaAsset[]; captionStyleId: string; captionStyles: CaptionStyle[];
 }

@@ -18,17 +18,15 @@ import {
 } from "@/components/ui";
 import {
   IconArrowDown, IconArrowUp, IconCaptions, IconCopy, IconEye, IconEyeOff, IconKeyboard, IconLock,
-  IconLockOpen, IconMagnet, IconMinus, IconPlus, IconScissors, IconTrash, IconType, IconVolume, IconVolumeMute,
+  IconLockOpen, IconMagnet, IconMinus, IconPlus, IconScissors, IconTrash, IconTrimLeft, IconTrimRight, IconType, IconVolume, IconVolumeMute,
 } from "@/components/icons";
 
 const SHORTCUTS: Array<{ title: string; items: Array<[string[], string]> }> = [
   { title: "Playback", items: [[["Space", "K"], "Play / pause"], [["J", "L"], "Back / forward 1s"], [["←", "→"], "Step one frame"], [["⇧←", "⇧→"], "Step one second"], [["Home", "End"], "Jump to start / end"]] },
   { title: "Editing", items: [[["S"], "Split at playhead"], [["Q"], "Trim to left of playhead"], [["W"], "Trim to right of playhead"], [["Del"], "Delete selection"], [["N"], "Toggle snapping"], [["⌥ drag"], "Bypass snapping"]] },
   { title: "Clipboard", items: [[["⌘C"], "Copy selection"], [["⌘X"], "Cut selection"], [["⌘V"], "Paste at playhead"], [["⌘D"], "Duplicate selection"]] },
-  { title: "Selection & view", items: [[["⌘A"], "Select all clips"], [["Esc"], "Clear selection"], [["−", "="], "Zoom out / in"], [["⌘Z"], "Undo"], [["⇧⌘Z"], "Redo"]] },
+  { title: "Selection & view", items: [[["⌘A"], "Select all clips"], [["Esc"], "Clear selection"], [["−", "="], "Zoom out / in"], [["⌘B"], "Toggle media panel"], [["⌘I"], "Toggle inspector"], [["⌘Z"], "Undo"], [["⇧⌘Z"], "Redo"]] },
 ];
-
-const PlayheadSeconds = () => <>{useEditorStore((s) => (s.playheadUs / 1e6).toFixed(2))}</>;
 
 export default function Timeline({ height, expanded = false, onToggleExpand }: { height: number; expanded?: boolean; onToggleExpand?: () => void }) {
   const project = useEditorStore((s) => s.project);
@@ -123,17 +121,54 @@ export default function Timeline({ height, expanded = false, onToggleExpand }: {
     <section aria-label="Timeline" className="z-10 flex shrink-0 select-none flex-col border-t border-line-subtle bg-surface-1" style={{ height }}>
       <div className="no-scrollbar flex h-[42px] shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle px-2.5">
         <IconButton label={snapEnabled ? "Snapping on  N" : "Snapping off  N"} icon={<IconMagnet size={14} />} size="sm" tooltipSide="top" active={snapEnabled} onClick={toggleSnapping} />
-        {selected && selectedClipIds.length <= 1 ? (
-          <span className="ml-1 min-w-0 truncate font-mono text-[11px] tabular-nums text-ink-muted" aria-live="polite">
-            <span className="text-ink">{formatTimecode(selected.clip.startUs)}</span>{" → "}<span className="text-ink">{formatTimecode(selected.clip.startUs + selected.clip.durationUs)}</span>
-            <span className="text-ink-faint"> · {(selected.clip.durationUs / 1e6).toFixed(1)}s</span>
-          </span>
-        ) : selectedClipIds.length > 1 ? (
-          <span className="ml-1 shrink-0 text-[11px] text-ink-muted" aria-live="polite">{selectedClipIds.length} clips selected</span>
+        {selectionKind !== "none" && selected ? (
+          <>
+            <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
+            <div className="flex shrink-0 items-center gap-1">
+              {TOOLBAR_ITEMS[selectionKind].includes("split") && (
+                <>
+                  <Tooltip label="Split at playhead  S" side="top">
+                    <button
+                      type="button"
+                      disabled={!canSplitSelection}
+                      onClick={() => useEditorStore.getState().splitSelectedAtPlayhead()}
+                      className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface-3 disabled:pointer-events-none disabled:opacity-35"
+                    >
+                      <IconScissors size={13} />
+                      <span>Split</span>
+                    </button>
+                  </Tooltip>
+                  <IconButton label="Trim start to playhead  Q" icon={<IconTrimLeft size={14} />} size="sm" tooltipSide="top" disabled={!canSplitSelection} onClick={() => useEditorStore.getState().trimSelectionToSide("left")} />
+                  <IconButton label="Trim end to playhead  W" icon={<IconTrimRight size={14} />} size="sm" tooltipSide="top" disabled={!canSplitSelection} onClick={() => useEditorStore.getState().trimSelectionToSide("right")} />
+                </>
+              )}
+              {TOOLBAR_ITEMS[selectionKind].includes("merge-captions") && canMerge && (
+                <button
+                  type="button"
+                  onClick={() => useEditorStore.getState().mergeSelectedCaptions(selectedClipIds[0], selectedClipIds[1])}
+                  className="flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink transition-colors hover:bg-surface-3"
+                >
+                  <IconCaptions size={13} />
+                  <span>Merge</span>
+                </button>
+              )}
+              <IconButton label="Duplicate  ⌘D" icon={<IconCopy size={14} />} size="sm" tooltipSide="top" onClick={duplicateSelectedClips} />
+              <IconButton label={selectedClipIds.length > 1 ? `Delete ${selectedClipIds.length} clips  Del` : "Delete clip  Del"} icon={<IconTrash size={14} />} size="sm" tooltipSide="top" className="hover:text-danger" onClick={deleteSelectedClips} />
+            </div>
+            <span aria-hidden className="mx-0.5 hidden h-4 w-px shrink-0 bg-line-subtle md:block" />
+            {selectedClipIds.length <= 1 ? (
+              <span className="hidden min-w-0 truncate rounded-md bg-surface-2/80 px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-muted md:inline" aria-live="polite">
+                <span className="text-ink">{formatTimecode(selected.clip.startUs)}</span>{" → "}<span className="text-ink">{formatTimecode(selected.clip.startUs + selected.clip.durationUs)}</span>
+                <span className="text-ink-faint"> · {(selected.clip.durationUs / 1e6).toFixed(1)}s</span>
+              </span>
+            ) : (
+              <span className="shrink-0 rounded-md bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary" aria-live="polite">{selectedClipIds.length} selected</span>
+            )}
+          </>
+        ) : hasContent ? (
+          <span className="ml-1 hidden truncate text-[11px] text-ink-faint md:inline">Click a clip to split, trim, or inspect</span>
         ) : null}
         <div className="flex-1" />
-        <span className="hidden shrink-0 font-mono text-xs tabular-nums text-ink-muted lg:inline"><PlayheadSeconds />s</span>
-        <span aria-hidden className="mx-1 hidden h-5 w-px shrink-0 bg-line-subtle lg:block" />
         <div className="flex min-w-0 items-center gap-1">
           <IconButton label="Zoom out  −" icon={<IconMinus size={14} />} size="sm" tooltipSide="top" onClick={() => zoomTo(zoom / 1.4)} />
           <Slider aria-label="Timeline zoom" min={ZOOM_MIN_PX_PER_SEC} max={ZOOM_MAX_PX_PER_SEC} value={zoom} onValueChange={(v) => zoomTo(Array.isArray(v) ? v[0] : v)} className="hidden w-24 min-w-12 shrink lg:block" />
@@ -274,8 +309,8 @@ function NewLaneDropZone({ pxPerUs, widthUs, empty }: { pxPerUs: number; widthUs
           if (id) { e.preventDefault(); st.dropAssetToNewTrack(id, us); }
         }}
       >
-        {empty ? <span className="pointer-events-none text-xs text-ink-faint">Drag media here to start your edit — it lands on its own lane</span>
-          : hover ? <span className="pointer-events-none text-xs font-medium text-primary">Release to add the layer above</span> : null}
+        {empty ? <span className="pointer-events-none sticky left-0 w-[calc(100vw-168px)] text-center text-xs text-ink-faint">Drag media here to start your edit</span>
+          : hover ? <span className="pointer-events-none sticky left-0 w-[calc(100vw-168px)] text-center text-xs font-medium text-primary">Release to add as a new layer</span> : null}
       </div>
     </div>
   );

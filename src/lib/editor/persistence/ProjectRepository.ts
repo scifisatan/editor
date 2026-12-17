@@ -1,4 +1,6 @@
 import type { EditorProject, MediaAsset } from "../model/types";
+import { summarizeProject, type ProjectSummary } from "../timeline/TimelineEngine";
+export { summarizeProject, type ProjectSummary };
 
 const STORES = { projects: "projects", media: "media", meta: "meta" } as const;
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -47,21 +49,45 @@ export class ProjectRepository {
       g(STORES.meta).put(plain.id, "lastProjectId");
     });
   }
+  async saveProjectOnly(project: EditorProject): Promise<void> {
+    const plain = structuredClone(project);
+    plain.updatedAt = Date.now();
+    await runTx([STORES.projects], "readwrite", (g) => {
+      g(STORES.projects).put(plain);
+    });
+  }
   async load(id: string): Promise<EditorProject | null> {
     return (await runTx<EditorProject | undefined>([STORES.projects], "readonly", (g) => g(STORES.projects).get(id))) ?? null;
   }
   async delete(id: string): Promise<void> {
     await runTx([STORES.projects, STORES.meta], "readwrite", (g) => {
       g(STORES.projects).delete(id);
-      g(STORES.meta).delete("lastProjectId");
+      const meta = g(STORES.meta);
+      const req = meta.get("lastProjectId") as IDBRequest<string | undefined>;
+      req.onsuccess = () => { if (req.result === id) meta.delete("lastProjectId"); };
     });
   }
+  async listAll(): Promise<EditorProject[]> {
+    return runTx<EditorProject[]>([STORES.projects], "readonly", (g) => g(STORES.projects).getAll());
+  }
   async list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>> {
-    const all = await runTx<EditorProject[]>([STORES.projects], "readonly", (g) => g(STORES.projects).getAll());
-    return all.map(({ id, name, updatedAt }) => ({ id, name, updatedAt }));
+    return (await this.listAll()).map(({ id, name, updatedAt }) => ({ id, name, updatedAt }));
+  }
+  async listSummaries(): Promise<ProjectSummary[]> {
+    return (await this.listAll()).map(summarizeProject).sort((a, b) => b.updatedAt - a.updatedAt);
   }
   async getLastProjectId(): Promise<string | null> {
     return (await runTx<string | undefined>([STORES.meta], "readonly", (g) => g(STORES.meta).get("lastProjectId"))) ?? null;
+  }
+  async setLastProjectId(id: string): Promise<void> {
+    await runTx([STORES.meta], "readwrite", (g) => { g(STORES.meta).put(id, "lastProjectId"); });
+  }
+  async getOpenProjectIds(): Promise<string[]> {
+    const ids = await runTx<string[] | undefined>([STORES.meta], "readonly", (g) => g(STORES.meta).get("openProjectIds"));
+    return Array.isArray(ids) ? ids : [];
+  }
+  async saveOpenProjectIds(ids: string[]): Promise<void> {
+    await runTx([STORES.meta], "readwrite", (g) => { g(STORES.meta).put([...ids], "openProjectIds"); });
   }
 }
 
