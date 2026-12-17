@@ -1,244 +1,107 @@
-/**
- * ProjectRepository — IndexedDB-backed persistence for projects and media.
- * Media files are stored as Blobs so sessions can be restored after reload.
- *
- * M4 invariants:
- *  - ONE connection per session (opened lazily, reused, closed on version
- *    changes) instead of an open/close cycle per request.
- *  - save() writes the project AND the last-project pointer in a single
- *    transaction across both stores, so an interrupted save can never leave
- *    the pointer referencing a project that wasn't committed.
- *  - L5: no JSON.parse(JSON.stringify()) round trip — IndexedDB
- *    structured-clones values; the project model is plain data.
- */
 import type { EditorProject, MediaAsset } from "../model/types";
 import { summarizeProject, type ProjectSummary } from "../timeline/TimelineEngine";
 export { summarizeProject, type ProjectSummary };
 
-const DB_NAME = "ugc-editor";
-const DB_VERSION = 1;
-const STORE_PROJECTS = "projects";
-const STORE_MEDIA = "media";
-const STORE_META = "meta";
-
+const STORES = { projects: "projects", media: "media", meta: "meta" } as const;
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
-  dbPromise ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  return (dbPromise ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open("ugc-editor", 1);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_PROJECTS)) {
-        db.createObjectStore(STORE_PROJECTS, { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains(STORE_MEDIA)) {
-        db.createObjectStore(STORE_MEDIA);
-      }
-      if (!db.objectStoreNames.contains(STORE_META)) {
-        db.createObjectStore(STORE_META);
-      }
+      if (!db.objectStoreNames.contains(STORES.projects)) db.createObjectStore(STORES.projects, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.media)) db.createObjectStore(STORES.media);
+      if (!db.objectStoreNames.contains(STORES.meta)) db.createObjectStore(STORES.meta);
     };
     req.onsuccess = () => {
       const db = req.result;
-      // If another tab upgrades the schema, drop our connection so the next
-      // call reopens against the new version (basic migration path).
-      db.onversionchange = () => {
-        db.close();
-        dbPromise = null;
-      };
+      db.onversionchange = () => { db.close(); dbPromise = null; };
       resolve(db);
     };
-    req.onerror = () => {
-      dbPromise = null;
-      reject(req.error ?? new Error("IndexedDB open failed"));
-    };
-  });
-  return dbPromise;
+    req.onerror = () => { dbPromise = null; reject(req.error ?? new Error("IndexedDB open failed")); };
+  }));
 }
 
-/** Runs one IDB request inside a transaction and resolves with its result. */
-async function withRequest<R>(
-  storeNames: string[],
-  mode: IDBTransactionMode,
-  fn: (getStore: (name: string) => IDBObjectStore) => IDBRequest<R>,
-): Promise<R> {
+async function runTx<R>(stores: string[], mode: IDBTransactionMode, fn: (get: (s: string) => IDBObjectStore) => IDBRequest<R> | void): Promise<R> {
   const db = await openDb();
   return new Promise<R>((resolve, reject) => {
-    const tx = db.transaction(storeNames, mode);
-    let request: IDBRequest<R>;
-    try {
-      request = fn((name: string) => tx.objectStore(name));
-    } catch (err) {
-      reject(err);
-      return;
+    const tx = db.transaction(stores, mode);
+    let req: IDBRequest<R> | void;
+    try { req = fn((s) => tx.objectStore(s)); } catch (err) { reject(err); return; }
+    if (req) {
+      req.onsuccess = () => resolve(req!.result);
+      req.onerror = () => reject(req!.error ?? new Error("IndexedDB request failed"));
+    } else {
+      tx.oncomplete = () => resolve(undefined as R);
     }
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
     tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
   });
 }
 
 export class ProjectRepository {
-  /**
-   * Persists the project and the last-project pointer atomically: both
-   * writes commit (or fail) in the same transaction.
-   */
   async save(project: EditorProject): Promise<void> {
     const plain = structuredClone(project);
     plain.updatedAt = Date.now();
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_PROJECTS, STORE_META], "readwrite");
-      tx.objectStore(STORE_PROJECTS).put(plain);
-      tx.objectStore(STORE_META).put(plain.id, "lastProjectId");
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB save aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB save failed"));
+    await runTx([STORES.projects, STORES.meta], "readwrite", (g) => {
+      g(STORES.projects).put(plain);
+      g(STORES.meta).put(plain.id, "lastProjectId");
     });
   }
-
-  /**
-   * Persists a project without updating `lastProjectId` (e.g. background saves
-   * or duplicating an inactive project).
-   */
   async saveProjectOnly(project: EditorProject): Promise<void> {
     const plain = structuredClone(project);
     plain.updatedAt = Date.now();
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_PROJECTS], "readwrite");
-      tx.objectStore(STORE_PROJECTS).put(plain);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB save aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB save failed"));
+    await runTx([STORES.projects], "readwrite", (g) => {
+      g(STORES.projects).put(plain);
     });
   }
-
   async load(id: string): Promise<EditorProject | null> {
-    const project = await withRequest<EditorProject | undefined>(
-      [STORE_PROJECTS],
-      "readonly",
-      (get) => get(STORE_PROJECTS).get(id) as IDBRequest<EditorProject | undefined>,
-    );
-    return project ?? null;
+    return (await runTx<EditorProject | undefined>([STORES.projects], "readonly", (g) => g(STORES.projects).get(id))) ?? null;
   }
-
   async delete(id: string): Promise<void> {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_PROJECTS, STORE_META], "readwrite");
-      tx.objectStore(STORE_PROJECTS).delete(id);
-      const meta = tx.objectStore(STORE_META);
-      const getReq = meta.get("lastProjectId") as IDBRequest<string | undefined>;
-      getReq.onsuccess = () => {
-        if (getReq.result === id) {
-          meta.delete("lastProjectId");
-        }
-      };
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
+    await runTx([STORES.projects, STORES.meta], "readwrite", (g) => {
+      g(STORES.projects).delete(id);
+      const meta = g(STORES.meta);
+      const req = meta.get("lastProjectId") as IDBRequest<string | undefined>;
+      req.onsuccess = () => { if (req.result === id) meta.delete("lastProjectId"); };
     });
   }
-
   async listAll(): Promise<EditorProject[]> {
-    return withRequest<EditorProject[]>(
-      [STORE_PROJECTS],
-      "readonly",
-      (get) => get(STORE_PROJECTS).getAll() as IDBRequest<EditorProject[]>,
-    );
+    return runTx<EditorProject[]>([STORES.projects], "readonly", (g) => g(STORES.projects).getAll());
   }
-
   async list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>> {
-    const all = await this.listAll();
-    return all.map((p) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt }));
+    return (await this.listAll()).map(({ id, name, updatedAt }) => ({ id, name, updatedAt }));
   }
-
   async listSummaries(): Promise<ProjectSummary[]> {
-    const all = await this.listAll();
-    return all.map(summarizeProject).sort((a, b) => b.updatedAt - a.updatedAt);
+    return (await this.listAll()).map(summarizeProject).sort((a, b) => b.updatedAt - a.updatedAt);
   }
-
   async getLastProjectId(): Promise<string | null> {
-    const id = await withRequest<string | undefined>(
-      [STORE_META],
-      "readonly",
-      (get) => get(STORE_META).get("lastProjectId") as IDBRequest<string | undefined>,
-    );
-    return id ?? null;
+    return (await runTx<string | undefined>([STORES.meta], "readonly", (g) => g(STORES.meta).get("lastProjectId"))) ?? null;
   }
-
   async setLastProjectId(id: string): Promise<void> {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_META], "readwrite");
-      tx.objectStore(STORE_META).put(id, "lastProjectId");
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB meta save aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB meta save failed"));
-    });
+    await runTx([STORES.meta], "readwrite", (g) => { g(STORES.meta).put(id, "lastProjectId"); });
   }
-
   async getOpenProjectIds(): Promise<string[]> {
-    const ids = await withRequest<string[] | undefined>(
-      [STORE_META],
-      "readonly",
-      (get) => get(STORE_META).get("openProjectIds") as IDBRequest<string[] | undefined>,
-    );
+    const ids = await runTx<string[] | undefined>([STORES.meta], "readonly", (g) => g(STORES.meta).get("openProjectIds"));
     return Array.isArray(ids) ? ids : [];
   }
-
   async saveOpenProjectIds(ids: string[]): Promise<void> {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_META], "readwrite");
-      tx.objectStore(STORE_META).put([...ids], "openProjectIds");
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB meta save aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB meta save failed"));
-    });
+    await runTx([STORES.meta], "readwrite", (g) => { g(STORES.meta).put([...ids], "openProjectIds"); });
   }
 }
 
-// ---------------------------------------------------------------------------
-// Media repository
-// ---------------------------------------------------------------------------
-
-export interface StoredMedia {
-  asset: MediaAsset;
-  file: Blob;
-}
+export interface StoredMedia { asset: MediaAsset; file: Blob }
 
 export class MediaRepository {
   async putMedia(stored: StoredMedia): Promise<void> {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_MEDIA], "readwrite");
-      tx.objectStore(STORE_MEDIA).put(stored, stored.asset.id);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB put aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB put failed"));
-    });
+    await runTx([STORES.media], "readwrite", (g) => { g(STORES.media).put(stored, stored.asset.id); });
   }
-
   async getMedia(assetId: string): Promise<StoredMedia | null> {
-    const media = await withRequest<StoredMedia | undefined>(
-      [STORE_MEDIA],
-      "readonly",
-      (get) => get(STORE_MEDIA).get(assetId) as IDBRequest<StoredMedia | undefined>,
-    );
-    return media ?? null;
+    return (await runTx<StoredMedia | undefined>([STORES.media], "readonly", (g) => g(STORES.media).get(assetId))) ?? null;
   }
-
   async deleteMedia(assetId: string): Promise<void> {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_MEDIA], "readwrite");
-      tx.objectStore(STORE_MEDIA).delete(assetId);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
-    });
+    await runTx([STORES.media], "readwrite", (g) => { g(STORES.media).delete(assetId); });
   }
 }
 

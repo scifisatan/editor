@@ -9,14 +9,16 @@
  *
  * UI components never touch files or decoders directly; they ask this engine.
  */
-import {
-  ALL_FORMATS,
+import type {
   AudioBufferSink,
-  BlobSource,
   Input,
+  InputAudioTrack,
+  InputVideoTrack,
   VideoSampleSink,
 } from "mediabunny";
-import type { InputAudioTrack, InputVideoTrack } from "mediabunny";
+
+let mediabunnyPromise: Promise<typeof import("mediabunny")> | null = null;
+const loadMediabunny = () => (mediabunnyPromise ??= import("mediabunny"));
 import type { MediaAsset, MediaAssetMetadata } from "../editor/model/types";
 import { secondsToUs, usToSeconds, uid, DEFAULT_IMAGE_DURATION_US } from "../editor/model/defaults";
 import { MediaError } from "./errors";
@@ -120,6 +122,7 @@ class MediaEngineImpl {
       }
       return;
     }
+    const { ALL_FORMATS, AudioBufferSink, BlobSource, Input, VideoSampleSink } = await loadMediabunny();
     const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
     if (!(await input.canRead())) {
       throw new MediaError("UNSUPPORTED_CONTAINER");

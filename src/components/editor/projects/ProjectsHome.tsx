@@ -5,14 +5,7 @@ import { useEditorStore, type ProjectSummary } from "@/lib/stores/editorStore";
 import type { AspectRatioId } from "@/lib/editor/model/types";
 import { formatTimecode } from "@/lib/editor/model/defaults";
 import { Logo } from "@/components/brand/Logo";
-import { Button, cx } from "@/components/ui";
-import {
-  Menu,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "@/components/ui/menu";
+import { Button, Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, cx } from "@/components/ui";
 import {
   IconCopy,
   IconEdit,

@@ -1,19 +1,7 @@
-/**
- * Filter presets — camera-app style looks (Vivid, Sepia, B&W, …) as an
- * EXTENDIBLE registry. Adding a look is one entry here; the timeline filter
- * bar, the compositor, and export all pick it up automatically.
- *
- * Each preset is expressed in the same ClipFilters vocabulary the compositor
- * renders, so preview and export stay WYSIWYG by construction.
- */
 import type { ClipFilters, TimelineClip } from "../editor/model/types";
 import { DEFAULT_FILTERS_NEUTRAL } from "../editor/model/types";
 
-export interface FilterPreset {
-  id: string;
-  name: string;
-  filters: ClipFilters;
-}
+export interface FilterPreset { id: string; name: string; filters: ClipFilters }
 
 export const FILTER_PRESETS: FilterPreset[] = [
   { id: "none", name: "None", filters: {} },
@@ -26,27 +14,16 @@ export const FILTER_PRESETS: FilterPreset[] = [
   { id: "dramatic", name: "Dramatic", filters: { contrast: 1.4, saturation: 0.85, brightness: 0.94 } },
 ];
 
-export function getFilterPreset(id: string | undefined): FilterPreset | null {
-  if (!id) return null;
-  return FILTER_PRESETS.find((p) => p.id === id) ?? null;
-}
+export const getFilterPreset = (id: string | undefined) => (id ? FILTER_PRESETS.find((p) => p.id === id) ?? null : null);
 
-/**
- * Resolves a clip's filterId + filterIntensity into concrete ClipFilters by
- * lerping from neutral (intensity 0) to the full preset (intensity 1).
- * Returns undefined when the clip has no filter — the compositor's no-op.
- */
-export function resolveClipFilters(
-  clip: Pick<TimelineClip, "filterId" | "filterIntensity">,
-): ClipFilters | undefined {
+export function resolveClipFilters(clip: Pick<TimelineClip, "filterId" | "filterIntensity">): ClipFilters | undefined {
   const preset = getFilterPreset(clip.filterId);
-  if (!preset || Object.keys(preset.filters).length === 0) return undefined;
+  if (!preset || !Object.keys(preset.filters).length) return undefined;
   const t = Math.min(1, Math.max(0, clip.filterIntensity ?? 1));
   const out: ClipFilters = {};
-  for (const key of Object.keys(preset.filters) as Array<keyof ClipFilters>) {
-    const target = preset.filters[key] ?? 0;
-    const base = DEFAULT_FILTERS_NEUTRAL[key] ?? 0;
-    out[key] = base + (target - base) * t;
+  for (const k of Object.keys(preset.filters) as Array<keyof ClipFilters>) {
+    const base = DEFAULT_FILTERS_NEUTRAL[k] ?? 0;
+    out[k] = base + ((preset.filters[k] ?? 0) - base) * t;
   }
   return out;
 }
