@@ -1,11 +1,3 @@
-/**
- * PreviewAudioController — plays timeline audio (embedded video audio +
- * standalone audio clips) in sync with the playhead during preview.
- *
- * Strategy: on play/seek, stop all scheduled sources and (re)schedule every
- * audio clip that intersects [playhead, duration] on the AudioContext clock.
- * Clip gain is honored; overlaps mix naturally via the audio graph.
- */
 import type { EditorProject } from "../model/types";
 import { collectAudioEvents } from "../../media/audioMix";
 import { projectDurationUs } from "../timeline/TimelineEngine";
@@ -28,117 +20,54 @@ export class PreviewAudioController {
     return this.ctx;
   }
 
-  /** True once the asset's audio has been decoded (or decode is in flight). */
-  isReady(assetId: string): boolean {
-    return this.buffers.has(assetId);
-  }
+  isReady = (assetId: string) => this.buffers.has(assetId);
 
-  /** Decodes an asset's audio track for preview. Failures are remembered. */
   async decodeAsset(assetId: string): Promise<void> {
     if (this.buffers.has(assetId) || this.decodeFailures.has(assetId)) return;
-    const inFlight = this.pendingDecodes.get(assetId);
-    if (inFlight) return inFlight;
-
-    const promise = (async () => {
-      try {
-        const ctx = this.ensureContext();
-        const buffer = await mediaLibrary.decodeAudio(assetId, ctx);
-        this.buffers.set(assetId, buffer);
-      } catch (err) {
-        console.warn("[preview-audio] decode failed", assetId, err);
-        this.decodeFailures.add(assetId);
-      } finally {
-        this.pendingDecodes.delete(assetId);
-      }
-    })();
-    this.pendingDecodes.set(assetId, promise);
-    return promise;
+    const existing = this.pendingDecodes.get(assetId);
+    if (existing) return existing;
+    const p = mediaLibrary.decodeAudio(assetId, this.ensureContext())
+      .then((buf) => { this.buffers.set(assetId, buf); })
+      .catch((err) => { console.warn("[preview-audio] decode failed", assetId, err); this.decodeFailures.add(assetId); })
+      .finally(() => { this.pendingDecodes.delete(assetId); });
+    this.pendingDecodes.set(assetId, p);
+    return p;
   }
 
-  /**
-   * (Re)schedules preview audio for the current playhead. Call on play and
-   * on seek-while-playing.
-   */
   sync(project: EditorProject, playheadUs: number): void {
-    this.stopSources();
+    this.stop();
     if (this.decodeFailures.size > 0 && this.buffers.size === 0) return;
-
     const ctx = this.ensureContext();
-    void ctx.resume(); // may be suspended until a user gesture
+    void ctx.resume();
     const t0 = ctx.currentTime + 0.05;
     const durationUs = Math.max(projectDurationUs(project), 1);
+    const events = collectAudioEvents(project, (id) => project.mediaAssets.find((a) => a.id === id)?.metadata.hasAudio ?? true);
 
-    const hasAudio = (assetId: string) => {
-      const asset = project.mediaAssets.find((a) => a.id === assetId);
-      return asset?.metadata.hasAudio ?? true; // audio assets default true
-    };
-    const events = collectAudioEvents(project, hasAudio);
-
-    for (const event of events) {
-      const buffer = this.buffers.get(event.assetId);
-      if (!buffer) continue;
-
-      const clipStart = event.startUs;
-      const clipEnd = event.startUs + event.durationUs;
-      if (clipEnd <= playheadUs || clipStart >= durationUs) continue;
-
-      const audibleFrom = Math.max(playheadUs, clipStart);
-      const when = t0 + Math.max(0, (clipStart - playheadUs) / 1e6);
-      const offsetSec = (event.sourceStartUs + (audibleFrom - clipStart)) / 1e6;
-      const durationSec = (clipEnd - audibleFrom) / 1e6;
-      if (durationSec <= 0) continue;
-
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      const gain = ctx.createGain();
-      gain.gain.value = event.gain;
-      source.connect(gain).connect(this.masterGain!);
-      source.start(when, offsetSec, durationSec);
-      this.activeSources.push(source);
+    for (const e of events) {
+      const buf = this.buffers.get(e.assetId);
+      const end = e.startUs + e.durationUs;
+      if (!buf || end <= playheadUs || e.startUs >= durationUs) continue;
+      const from = Math.max(playheadUs, e.startUs);
+      const durSec = (end - from) / 1e6;
+      if (durSec <= 0) continue;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const g = ctx.createGain();
+      g.gain.value = e.gain;
+      src.connect(g).connect(this.masterGain!);
+      src.start(t0 + Math.max(0, (e.startUs - playheadUs) / 1e6), (e.sourceStartUs + (from - e.startUs)) / 1e6, durSec);
+      this.activeSources.push(src);
     }
   }
 
-  /** Stops all scheduled preview audio. */
   stop(): void {
-    this.stopSources();
-  }
-
-  /**
-   * The AudioContext hardware clock in microseconds, while running. This —
-   * not accumulated rAF deltas — is the authoritative playback clock (C2):
-   * preview timing then matches the audio the user hears and the exported
-   * result, even under load.
-   */
-  nowUs(): number | null {
-    if (!this.ctx || this.ctx.state !== "running") return null;
-    return Math.round(this.ctx.currentTime * 1e6);
-  }
-
-  /** Drops decoded buffers (e.g. asset removed). */
-  forgetAsset(assetId: string): void {
-    this.buffers.delete(assetId);
-    this.decodeFailures.delete(assetId);
-  }
-
-  dispose(): void {
-    this.stop();
-    void this.ctx?.close();
-    this.ctx = null;
-    this.masterGain = null;
-  }
-
-  private stopSources(): void {
-    for (const source of this.activeSources) {
-      try {
-        source.stop();
-        source.disconnect();
-      } catch {
-        // already stopped
-      }
-    }
+    for (const s of this.activeSources) { try { s.stop(); s.disconnect(); } catch { /* stopped */ } }
     this.activeSources = [];
   }
+
+  nowUs = (): number | null => (this.ctx?.state === "running" ? Math.round(this.ctx.currentTime * 1e6) : null);
+  forgetAsset(assetId: string): void { this.buffers.delete(assetId); this.decodeFailures.delete(assetId); }
+  dispose(): void { this.stop(); void this.ctx?.close(); this.ctx = null; this.masterGain = null; }
 }
 
-/** Singleton used by the store / playback controller host. */
 export const previewAudio = new PreviewAudioController();
