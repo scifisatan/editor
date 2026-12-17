@@ -17,15 +17,15 @@ import { RULER_HEIGHT } from "./trackTheme";
    the whole assignment is rejected and the context silently keeps whatever it
    had — the default `10px sans-serif`. Literal families are the only ones that
    survive, so the stack is spelled out. */
-const LABEL_FONT = '500 10px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
+const LABEL_FONT = '500 10px "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
 const COLOR = {
-  bg: "#0e1014",
-  past: "#0b0d11",
-  minor: "rgba(255,255,255,0.14)",
-  major: "rgba(255,255,255,0.34)",
-  label: "#9aa3b2",
-  base: "rgba(255,255,255,0.055)",
+  bg: "#101012",
+  past: "#0b0b0d",
+  minor: "rgba(255,255,255,0.12)",
+  major: "rgba(255,255,255,0.32)",
+  label: "#a1a1aa",
+  base: "rgba(255,255,255,0.06)",
 };
 
 export default function TimelineRuler({

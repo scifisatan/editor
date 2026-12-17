@@ -561,11 +561,11 @@ shortcut do nothing until the user clicks somewhere else.
 
 ### INV-UI-003 — Placement actions land where their label says
 
-"Add to video" joins the main (first) video lane; "Overlay here" / "Add overlay
-here" creates a new visual layer at the playhead and never appends to the main
-video; "Add music here" places audio at the playhead; "Add your main video"
-imports and places on the main lane after its existing content in ONE undo
-step, leaving the files in the library on undo.
+"Add to timeline" / "+ Main" joins the main (first) video lane; "+ Overlay"
+creates a new visual layer at the playhead and never appends to the main video;
+"+ Add" in Music places audio at the playhead; importing footage while the
+timeline is empty (`addMainVideo`) imports and places on the main lane in ONE
+undo step, leaving the files in the library on undo.
 
 **Failure symptom:** an overlay added mid-edit appears at 0s off-screen, or is
 appended to the end of the main video.
@@ -593,3 +593,16 @@ list only the components named above.
 **Owner:** `timeline/Timeline.tsx`, `preview/VideoPreview.tsx`,
 `preview/TransformGizmo.tsx`, `panels/MediaPanel.tsx`, `panels/CaptionPanel.tsx`,
 `mobile/MobileScrubber.tsx`.
+
+### INV-STORE-006 — Dedicated edit sessions flush cleanly and protect shared media on delete
+
+Returning to the Projects Home screen (`returnToProjects`) flushes pending edits
+and releases active RAM decode sessions so browsing projects holds zero decoders
+in memory. Deleting a project never resurrects it via an outgoing autosave flush,
+and only deletes IndexedDB media blobs no remaining saved project references.
+
+**Failure symptom:** returning to Projects dropped recent edits or leaked
+decoders; deleting an active project silently re-saved it, or deleted media
+blobs still referenced by a duplicated project.
+**Tier:** unit — `tests/unit/multiProject.test.ts`.
+**Owner:** `lib/stores/editorStore.ts`, `lib/editor/persistence/ProjectRepository.ts`.

@@ -38,37 +38,37 @@ export const TRACK_THEME: Record<TrackType, TrackTheme> = {
   video: {
     label: "Video",
     color: "var(--track-video)",
-    fill: "rgba(142, 163, 196, 0.14)",
+    fill: "rgba(96, 165, 250, 0.14)",
     icon: <IconFilm size={13} />,
   },
   caption: {
     label: "Captions",
     color: "var(--track-caption)",
-    fill: "rgba(169, 139, 255, 0.16)",
+    fill: "rgba(251, 191, 36, 0.16)",
     icon: <IconCaptions size={13} />,
   },
   hook: {
     label: "Hook",
     color: "var(--track-hook)",
-    fill: "rgba(255, 176, 32, 0.16)",
+    fill: "rgba(251, 146, 60, 0.16)",
     icon: <IconSpark size={13} />,
   },
   cta: {
     label: "CTA",
     color: "var(--track-cta)",
-    fill: "rgba(255, 92, 138, 0.16)",
+    fill: "rgba(244, 63, 94, 0.16)",
     icon: <IconMegaphone size={13} />,
   },
   text: {
     label: "Text",
     color: "var(--track-text)",
-    fill: "rgba(34, 199, 199, 0.16)",
+    fill: "rgba(45, 212, 191, 0.16)",
     icon: <IconType size={13} />,
   },
   audio: {
     label: "Audio",
     color: "var(--track-audio)",
-    fill: "rgba(55, 211, 153, 0.14)",
+    fill: "rgba(52, 211, 153, 0.14)",
     icon: <IconMusic size={13} />,
   },
 };

@@ -470,3 +470,79 @@ export const IconCopy = (p: IconProps) => (
     <path d="M15.4 5.4H6.6a2.2 2.2 0 0 0-2.2 2.2v8.8" />
   </Svg>
 );
+
+/* ----------------------------------------------------------- studio / hub */
+
+export const IconGrid = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" />
+    <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" />
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" />
+    <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" />
+  </Svg>
+);
+
+export const IconSearch = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="10.8" cy="10.8" r="6.8" />
+    <path d="m16 16 4.4 4.4" />
+  </Svg>
+);
+
+export const IconChevronRight = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M9.4 6.4 15 12l-5.6 5.6" />
+  </Svg>
+);
+
+export const IconSliders = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 7h4m4 0h8M4 12h10m4 0h2M4 17h6m4 0h6" />
+    <circle cx="10" cy="7" r="2" />
+    <circle cx="16" cy="12" r="2" />
+    <circle cx="12" cy="17" r="2" />
+  </Svg>
+);
+
+export const IconReset = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.6 10.6A7.6 7.6 0 1 1 6.4 17" />
+    <path d="M4.4 5.2v5.4h5.4" />
+  </Svg>
+);
+
+export const IconTrimLeft = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 5v14" strokeWidth={2} />
+    <path d="M19 12H9.5" />
+    <path d="m13 8.5-3.5 3.5 3.5 3.5" />
+  </Svg>
+);
+
+export const IconTrimRight = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M19 5v14" strokeWidth={2} />
+    <path d="M5 12h9.5" />
+    <path d="m11 8.5 3.5 3.5-3.5 3.5" />
+  </Svg>
+);
+
+export const IconEdit = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M15.8 4.4a2.2 2.2 0 0 1 3.1 3.1L8.4 18l-4.2 1.1L5.3 15 15.8 4.4Z" />
+  </Svg>
+);
+
+export const IconArrowLeft = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M19 12H5M11.2 5.8 5 12l6.2 6.2" />
+  </Svg>
+);
+
+export const IconMore = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" />
+  </Svg>
+);

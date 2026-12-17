@@ -12,8 +12,9 @@
  * focus treatment stay identical across every panel.
  * ========================================================================== */
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { IconChevronDown } from "@/components/icons";
 import { Button as CossButton, type ButtonProps as CossButtonProps } from "./button";
 import {
   Tooltip as TooltipRoot,
@@ -381,9 +382,69 @@ export function Select({
   ...rest
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cn(CONTROL, "appearance-none px-2.5 py-1.5 text-xs", className)} {...rest}>
-      {children}
-    </select>
+    <div className="relative">
+      <select
+        className={cn(CONTROL, "appearance-none py-1.5 pl-2.5 pr-8 text-xs cursor-pointer", className)}
+        {...rest}
+      >
+        {children}
+      </select>
+      <IconChevronDown
+        size={13}
+        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-faint"
+      />
+    </div>
+  );
+}
+
+/** Smooth collapsible disclosure panel — replaces raw HTML `<details>` with
+ *  consistent studio chrome, chevron rotation, and crisp hover states. */
+export function Disclosure({
+  title,
+  badge,
+  defaultOpen = false,
+  children,
+  className,
+}: {
+  title: ReactNode;
+  badge?: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div
+      className={cn(
+        "overflow-hidden rounded-xl border border-line-subtle bg-surface-2/70 transition-colors",
+        open && "border-line",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-3/60"
+      >
+        <IconChevronDown
+          size={13}
+          className={cn(
+            "shrink-0 text-ink-faint transition-transform duration-(--dur-2)",
+            !open && "-rotate-90",
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">
+          {title}
+        </span>
+        {badge && <span className="shrink-0">{badge}</span>}
+      </button>
+      {open && (
+        <div className="border-t border-line-subtle px-3 py-3">
+          {children}
+        </div>
+      )}
+    </div>
   );
 }
 

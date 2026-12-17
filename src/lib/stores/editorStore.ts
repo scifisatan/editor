@@ -56,11 +56,20 @@ import {
   pasteClips as opPasteClips,
   type TimelineClipboard,
 } from "../editor/timeline/TimelineClipboard";
-import { findClip, projectDurationUs } from "../editor/timeline/TimelineEngine";
+import {
+  findClip,
+  projectDurationUs,
+  summarizeProject,
+  type ProjectSummary,
+} from "../editor/timeline/TimelineEngine";
+export type { ProjectSummary };
 import { clampZoom } from "../editor/timeline/TimelineViewport";
 import { transcriptionProvider } from "../editor/ai/transcription";
 import { contentProvider } from "../editor/ai/content";
-import { projectRepository } from "../editor/persistence/ProjectRepository";
+import {
+  mediaRepository,
+  projectRepository,
+} from "../editor/persistence/ProjectRepository";
 import { detectCapabilities } from "../media/capability";
 import {
   assetImportCompleted,
@@ -141,7 +150,12 @@ function trackOfClip(project: EditorProject, clipId: string) {
   return findClip(project, clipId)?.track ?? null;
 }
 
+/** Top-level screen: dedicated Projects Home gallery vs focused edit session. */
+export type AppView = "home" | "editor";
+
 export interface EditorUIState {
+  /** Dedicated home gallery vs single-project edit session. */
+  view: AppView;
   /** Primary selection — drives the inspector panels. */
   selectedClipId: string | null;
   /** Full selection (multi-select). Always contains selectedClipId when non-empty. */
@@ -151,6 +165,10 @@ export interface EditorUIState {
   isPlaying: boolean;
   /** One working panel; task choice is independent of clip selection. */
   workspaceOpen: boolean;
+  /** Desktop right-hand contextual inspector visibility. */
+  inspectorOpen: boolean;
+  /** Legacy hub toggle (no-op / returns to home view). */
+  projectsHubOpen: boolean;
   activeTool: WorkspaceTool;
   textKind: TextKind;
   isExporting: boolean;
@@ -195,6 +213,10 @@ export interface EditorStore extends EditorUIState {
   project: EditorProject;
   past: EditorProject[];
   future: EditorProject[];
+  /** All known saved projects (sorted newest first), kept in sync with edits. */
+  projectSummaries: ProjectSummary[];
+  /** Ordered list of project IDs currently open as workspace tabs. */
+  openProjectIds: string[];
   loaded: boolean;
   browserSupported: boolean;
   generatingCaptions: boolean;
@@ -207,6 +229,20 @@ export interface EditorStore extends EditorUIState {
   /** Replaces the project wholesale (import/restore) — resets history. */
   replaceProject(project: EditorProject): void;
 
+  // --- multi-project workspace ---
+  refreshProjects(): Promise<void>;
+  returnToProjects(): Promise<void>;
+  createNewProject(options?: { name?: string; aspectRatio?: AspectRatioId }): Promise<string>;
+  createProjectFromFiles(
+    files: FileList | File[],
+    aspectRatio?: AspectRatioId,
+  ): Promise<string>;
+  openProject(id: string): Promise<void>;
+  closeProjectTab(id: string): Promise<void>;
+  duplicateProject(id: string, options?: { open?: boolean }): Promise<string | null>;
+  deleteProject(id: string): Promise<void>;
+  renameProjectById(id: string, name: string): Promise<void>;
+
   // --- history ---
   execute(command: EditorCommand): void;
   undo(): void;
@@ -218,6 +254,9 @@ export interface EditorStore extends EditorUIState {
   toggleWorkspace(): void;
   /** Explicit working-panel visibility. */
   setWorkspaceOpen(open: boolean): void;
+  toggleInspector(): void;
+  setInspectorOpen(open: boolean): void;
+  setProjectsHubOpen(open: boolean): void;
   setActiveTool(tool: WorkspaceTool): void;
   setTextKind(kind: TextKind): void;
   setSelectedClip(clipId: string | null): void;
@@ -361,6 +400,7 @@ export interface EditorStore extends EditorUIState {
 
   // --- canvas ---
   setAspectRatio(aspect: AspectRatioId): void;
+  setCanvasBackground(color: string): void;
   renameProject(name: string): void;
 }
 
@@ -368,7 +408,60 @@ export interface EditorStore extends EditorUIState {
 // Services (module singletons)
 // ---------------------------------------------------------------------------
 
-const history = new CommandHistory(createEmptyProject());
+interface ProjectSession {
+  history: CommandHistory;
+  playheadUs: number;
+  zoom: number;
+  selectedClipId: string | null;
+  selectedClipIds: string[];
+  collapsedTrackIds: string[];
+  filmstrips: Record<string, string[]>;
+  waveforms: Record<string, Float32Array>;
+}
+
+const initialProject = createEmptyProject();
+let history = new CommandHistory(initialProject);
+const projectSessions = new Map<string, ProjectSession>([
+  [
+    initialProject.id,
+    {
+      history,
+      playheadUs: 0,
+      zoom: 60,
+      selectedClipId: null,
+      selectedClipIds: [],
+      collapsedTrackIds: [],
+      filmstrips: {},
+      waveforms: {},
+    },
+  ],
+]);
+
+function makeSession(
+  proj: EditorProject,
+  overrides?: Partial<Omit<ProjectSession, "history">>,
+): ProjectSession {
+  return {
+    history: new CommandHistory(proj),
+    playheadUs: 0,
+    zoom: 60,
+    selectedClipId: null,
+    selectedClipIds: [],
+    collapsedTrackIds: [],
+    filmstrips: {},
+    waveforms: {},
+    ...overrides,
+  };
+}
+
+function upsertProjectSummary(
+  summaries: ProjectSummary[],
+  project: EditorProject,
+): ProjectSummary[] {
+  const next = summarizeProject(project);
+  const filtered = summaries.filter((s) => s.id !== project.id);
+  return [next, ...filtered].sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
 /** Back-compat accessor used by exportBridge / export dialog. */
 export function getFileForAsset(assetId: string): File | undefined {
@@ -420,6 +513,13 @@ export const playbackController = new PlaybackController({
  */
 function releaseUnreachableAssets(): void {
   const reachable = new Set<string>();
+  // Sweep across ALL open project tabs so switching between tabs never tears
+  // down decode sessions or files needed by another open project (INV-RES-004).
+  for (const session of projectSessions.values()) {
+    for (const project of session.history.reachableProjects) {
+      for (const asset of project.mediaAssets) reachable.add(asset.id);
+    }
+  }
   for (const project of history.reachableProjects) {
     for (const asset of project.mediaAssets) reachable.add(asset.id);
   }
@@ -432,6 +532,20 @@ function releaseUnreachableAssets(): void {
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 
+async function flushAutosave(): Promise<void> {
+  if (autosaveTimer) {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+  }
+  const { project } = useEditorStore.getState();
+  try {
+    await projectRepository.save(project);
+    useEditorStore.setState({ saveState: "saved", lastSavedAt: Date.now() });
+  } catch {
+    // Non-fatal in environments without IndexedDB (e.g. unit tests) or quota full.
+  }
+}
+
 function scheduleAutosave(): void {
   if (autosaveTimer) clearTimeout(autosaveTimer);
   // "saving" covers the debounce window too, deliberately: for the 900ms
@@ -443,7 +557,11 @@ function scheduleAutosave(): void {
     const { project } = useEditorStore.getState();
     try {
       await projectRepository.save(project);
-      useEditorStore.setState({ saveState: "saved", lastSavedAt: Date.now() });
+      useEditorStore.setState((s) => ({
+        saveState: "saved",
+        lastSavedAt: Date.now(),
+        projectSummaries: upsertProjectSummary(s.projectSummaries, project),
+      }));
     } catch (err) {
       // A failed save is the one message the user must not miss — quota
       // exceeded is the realistic one once a project holds several videos.
@@ -451,6 +569,34 @@ function scheduleAutosave(): void {
       useEditorStore.setState({ saveState: "error" });
     }
   }, 900);
+}
+
+function snapshotActiveSession(state: EditorStore): void {
+  const existing = projectSessions.get(state.project.id);
+  if (existing) {
+    existing.playheadUs = state.playheadUs;
+    existing.zoom = state.zoom;
+    existing.selectedClipId = state.selectedClipId;
+    existing.selectedClipIds = state.selectedClipIds;
+    existing.collapsedTrackIds = state.collapsedTrackIds;
+    existing.filmstrips = state.filmstrips;
+    existing.waveforms = state.waveforms;
+  } else {
+    projectSessions.set(state.project.id, {
+      history,
+      playheadUs: state.playheadUs,
+      zoom: state.zoom,
+      selectedClipId: state.selectedClipId,
+      selectedClipIds: state.selectedClipIds,
+      collapsedTrackIds: state.collapsedTrackIds,
+      filmstrips: state.filmstrips,
+      waveforms: state.waveforms,
+    });
+  }
+}
+
+function persistOpenProjectIds(ids: string[]): void {
+  void projectRepository.saveOpenProjectIds?.(ids)?.catch(() => {});
 }
 
 /**
@@ -475,9 +621,12 @@ function undoAction(get: () => EditorStore): ToastAction {
 // ---------------------------------------------------------------------------
 
 export const useEditorStore = create<EditorStore>((set, get) => ({
+  view: "home",
   project: history.current,
   past: [],
   future: [],
+  projectSummaries: [],
+  openProjectIds: [history.current.id],
   loaded: false,
   browserSupported: true,
 
@@ -488,6 +637,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   layoutMode: "flexible",
   isPlaying: false,
   workspaceOpen: true,
+  inspectorOpen: true,
+  projectsHubOpen: false,
   activeTool: "media",
   textKind: "headline",
   isExporting: false,
@@ -506,11 +657,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   draggingAssetId: null,
   collapsedTrackIds: [],
   importQueue: null,
-   snapEnabled: true,
-   activeSnapUs: null,
-   clipboard: null,
-   loopPlayback: false,
-   mobileSheetPanel: null,
+  snapEnabled: true,
+  activeSnapUs: null,
+  clipboard: null,
+  loopPlayback: false,
+  mobileSheetPanel: null,
 
   async initialize() {
     // Editor session telemetry — one session per page load, ended on
@@ -518,15 +669,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     startEditorSession(get().project);
     registerProjectProvider(() => get().project);
     try {
-      const lastId = await projectRepository.getLastProjectId();
-      if (lastId) {
-        const saved = await projectRepository.load(lastId);
-        if (saved) {
-          await hydrateFromSaved(saved, set);
-          set({ loaded: true, browserSupported: detectCapabilities().webCodecs });
-          return;
-        }
-      }
+      const summaries = await projectRepository
+        .listSummaries()
+        .catch(() => [] as ProjectSummary[]);
+      set({
+        view: "home",
+        projectSummaries: summaries,
+        loaded: true,
+        browserSupported: detectCapabilities().webCodecs,
+      });
+      return;
     } catch (err) {
       console.warn("[init] restore failed", err);
     }
@@ -534,16 +686,363 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   async loadProject(id) {
-    const saved = await projectRepository.load(id);
-    if (!saved) return;
-    await hydrateFromSaved(saved, set);
+    await get().openProject(id);
+  },
+
+  async refreshProjects() {
+    try {
+      const summaries = await projectRepository.listSummaries();
+      set((s) => ({
+        projectSummaries:
+          s.view === "editor"
+            ? upsertProjectSummary(summaries, s.project)
+            : summaries,
+      }));
+    } catch {
+      // IndexedDB unavailable (e.g. unit test environment).
+    }
+  },
+
+  async returnToProjects() {
+    playbackController.pause();
+    previewAudio.stop();
+    if (get().view === "editor") {
+      await flushAutosave();
+    }
+    const summaries = await projectRepository
+      .listSummaries()
+      .catch(() => get().projectSummaries);
+    const updatedSummaries =
+      get().view === "editor"
+        ? upsertProjectSummary(summaries, get().project)
+        : summaries;
+    // Release active decode sessions while resting on the Projects Home screen
+    // so browsing projects holds zero WebCodecs decoders in RAM.
+    projectSessions.clear();
+    history = new CommandHistory(createEmptyProject());
+    releaseUnreachableAssets();
+    set({
+      view: "home",
+      projectSummaries: updatedSummaries,
+      selectedClipId: null,
+      selectedClipIds: [],
+      playheadUs: 0,
+      filmstrips: {},
+      waveforms: {},
+      toasts: [],
+      mobileSheetPanel: null,
+    });
+  },
+
+  async createNewProject(options) {
+    playbackController.pause();
+    previewAudio.stop();
+    if (get().view === "editor") {
+      snapshotActiveSession(get());
+      await flushAutosave();
+    }
+
+    const existingNames = new Set(get().projectSummaries.map((s) => s.name));
+    let defaultName = options?.name?.trim() || "Untitled edit";
+    if (!options?.name?.trim() && existingNames.has(defaultName)) {
+      let n = 2;
+      while (existingNames.has(`Untitled edit ${n}`)) n++;
+      defaultName = `Untitled edit ${n}`;
+    }
+
+    const nextProject = createEmptyProject(defaultName, options?.aspectRatio ?? "9:16");
+    const session = makeSession(nextProject);
+    projectSessions.clear();
+    projectSessions.set(nextProject.id, session);
+    history = session.history;
+    releaseUnreachableAssets();
+
+    const nextOpen = [nextProject.id];
+    set((s) => ({
+      view: "editor",
+      project: history.current,
+      past: [],
+      future: [],
+      playheadUs: 0,
+      zoom: 60,
+      selectedClipId: null,
+      selectedClipIds: [],
+      collapsedTrackIds: [],
+      filmstrips: {},
+      waveforms: {},
+      toasts: [],
+      openProjectIds: nextOpen,
+      projectSummaries: upsertProjectSummary(s.projectSummaries, nextProject),
+      saveState: "saving",
+    }));
+
+    try {
+      await projectRepository.save(nextProject);
+      persistOpenProjectIds(nextOpen);
+      set({ saveState: "saved", lastSavedAt: Date.now() });
+    } catch {
+      // Keep working in memory when storage is unavailable.
+    }
+
+    return nextProject.id;
+  },
+
+  async createProjectFromFiles(files, aspectRatio = "9:16") {
+    const list = Array.from(files);
+    const first = list[0];
+    const cleanName = first
+      ? first.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 48)
+      : undefined;
+    const id = await get().createNewProject({
+      name: cleanName || undefined,
+      aspectRatio,
+    });
+    if (list.length > 0) {
+      await get().addMainVideo(list);
+    }
+    return id;
+  },
+
+  async openProject(id) {
+    await activateProject(id, set, get);
+  },
+
+  async closeProjectTab(id) {
+    const state = get();
+    const openIds = state.openProjectIds;
+    if (!openIds.includes(id)) return;
+
+    const isActive = state.project.id === id;
+    if (isActive) {
+      playbackController.pause();
+      previewAudio.stop();
+      await flushAutosave();
+    }
+
+    const idx = openIds.indexOf(id);
+    const remaining = openIds.filter((tabId) => tabId !== id);
+    projectSessions.delete(id);
+
+    if (remaining.length === 0) {
+      // Closing the last tab creates a clean new project so the editor always
+      // has an active canvas to work in.
+      const fresh = createEmptyProject();
+      const session = makeSession(fresh);
+      projectSessions.set(fresh.id, session);
+      history = session.history;
+      releaseUnreachableAssets();
+      const nextOpen = [fresh.id];
+      set((s) => ({
+        project: history.current,
+        past: [],
+        future: [],
+        playheadUs: 0,
+        zoom: 60,
+        selectedClipId: null,
+        selectedClipIds: [],
+        collapsedTrackIds: [],
+        filmstrips: {},
+        waveforms: {},
+        toasts: [],
+        openProjectIds: nextOpen,
+        projectSummaries: upsertProjectSummary(s.projectSummaries, fresh),
+      }));
+      await projectRepository.save(fresh).catch(() => {});
+      persistOpenProjectIds(nextOpen);
+      return;
+    }
+
+    set({ openProjectIds: remaining });
+    persistOpenProjectIds(remaining);
+
+    if (isActive) {
+      const nextId = remaining[Math.min(idx, remaining.length - 1)];
+      await activateProject(nextId, set, get, { skipSaveOutgoing: true });
+    }
+
+    releaseUnreachableAssets();
+  },
+
+  async duplicateProject(id, options) {
+    const state = get();
+    const shouldOpen = options?.open ?? state.view === "editor";
+    const active = state.project;
+    let source: EditorProject | null =
+      state.view === "editor" && active.id === id
+        ? active
+        : (projectSessions.get(id)?.history.current ?? null);
+    if (!source) {
+      source = await projectRepository.load(id).catch(() => null);
+    }
+    if (!source) return null;
+
+    if (shouldOpen) {
+      playbackController.pause();
+      previewAudio.stop();
+      if (state.view === "editor") {
+        snapshotActiveSession(state);
+        await flushAutosave();
+      }
+    }
+
+    const copy: EditorProject = structuredClone(source);
+    const now = Date.now();
+    copy.id = uid("proj-");
+    copy.name = `${source.name.trim() || "Untitled edit"} (Copy)`;
+    copy.createdAt = now;
+    copy.updatedAt = now;
+
+    if (!shouldOpen) {
+      await projectRepository.saveProjectOnly(copy).catch(() => {});
+      set((s) => ({
+        projectSummaries: upsertProjectSummary(s.projectSummaries, copy),
+      }));
+      get().showToast(`Duplicated "${source.name}"`);
+      return copy.id;
+    }
+
+    const sourceSession = projectSessions.get(id);
+    const session = makeSession(copy, {
+      filmstrips: sourceSession ? { ...sourceSession.filmstrips } : {},
+      waveforms: sourceSession ? { ...sourceSession.waveforms } : {},
+    });
+    projectSessions.clear();
+    projectSessions.set(copy.id, session);
+    history = session.history;
+
+    const nextOpen = [copy.id];
+    set((s) => ({
+      view: "editor",
+      project: history.current,
+      past: [],
+      future: [],
+      playheadUs: 0,
+      zoom: sourceSession?.zoom ?? 60,
+      selectedClipId: null,
+      selectedClipIds: [],
+      collapsedTrackIds: [],
+      filmstrips: session.filmstrips,
+      waveforms: session.waveforms,
+      toasts: [],
+      openProjectIds: nextOpen,
+      projectSummaries: upsertProjectSummary(s.projectSummaries, copy),
+    }));
+
+    await projectRepository.save(copy).catch(() => {});
+    persistOpenProjectIds(nextOpen);
+
+    if (!sourceSession && copy.mediaAssets.length > 0) {
+      await hydrateFromSaved(copy, set);
+      set((s) => ({
+        view: "editor",
+        openProjectIds: nextOpen,
+        projectSummaries: upsertProjectSummary(s.projectSummaries, history.current),
+      }));
+    }
+
+    releaseUnreachableAssets();
+    get().showToast(`Duplicated "${source.name}"`);
+    return copy.id;
+  },
+
+  async deleteProject(id) {
+    const state = get();
+    const isActiveInEditor = state.view === "editor" && state.project.id === id;
+    const targetProject =
+      (isActiveInEditor ? state.project : projectSessions.get(id)?.history.current) ??
+      (await projectRepository.load(id).catch(() => null));
+
+    if (isActiveInEditor) {
+      playbackController.pause();
+      previewAudio.stop();
+      if (autosaveTimer) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+      }
+    }
+
+    const remainingOpen = state.openProjectIds.filter((tabId) => tabId !== id);
+    const remainingSummaries = state.projectSummaries.filter((s) => s.id !== id);
+    projectSessions.delete(id);
+
+    await projectRepository.delete(id).catch(() => {});
+
+    // Sweep IndexedDB media blobs only if no remaining saved project uses them
+    // (duplicated projects may share assetIds).
+    if (targetProject && targetProject.mediaAssets.length > 0) {
+      const allSaved = await projectRepository.listAll().catch(() => null);
+      if (allSaved) {
+        const referenced = new Set<string>();
+        for (const p of allSaved) {
+          for (const a of p.mediaAssets) referenced.add(a.id);
+        }
+        for (const asset of targetProject.mediaAssets) {
+          if (!referenced.has(asset.id)) {
+            void mediaRepository.deleteMedia(asset.id).catch(() => {});
+          }
+        }
+      }
+    }
+
+    if (isActiveInEditor) {
+      projectSessions.clear();
+      history = new CommandHistory(createEmptyProject());
+      set({
+        view: "home",
+        project: history.current,
+        past: [],
+        future: [],
+        playheadUs: 0,
+        selectedClipId: null,
+        selectedClipIds: [],
+        filmstrips: {},
+        waveforms: {},
+        toasts: [],
+        openProjectIds: remainingOpen,
+        projectSummaries: remainingSummaries,
+      });
+    } else {
+      set({
+        openProjectIds: remainingOpen,
+        projectSummaries: remainingSummaries,
+      });
+    }
+    persistOpenProjectIds(remainingOpen);
+    releaseUnreachableAssets();
+  },
+
+  async renameProjectById(id, name) {
+    if (get().view === "editor" && get().project.id === id) {
+      get().renameProject(name);
+      return;
+    }
+    const saved = await projectRepository.load(id).catch(() => null);
+    if (!saved) {
+      // Fallback for in-memory summary when storage is mocked.
+      set((s) => ({
+        projectSummaries: s.projectSummaries.map((item) =>
+          item.id === id ? { ...item, name, updatedAt: Date.now() } : item,
+        ),
+      }));
+      return;
+    }
+    const updated = { ...saved, name, updatedAt: Date.now() };
+    set((s) => ({
+      projectSummaries: upsertProjectSummary(s.projectSummaries, updated),
+    }));
+    await projectRepository.saveProjectOnly(updated).catch(() => {});
   },
 
   resetToNewProject() {
-    history.reset(createEmptyProject());
+    const fresh = createEmptyProject();
+    const session = makeSession(fresh);
+    projectSessions.clear();
+    projectSessions.set(fresh.id, session);
+    history = session.history;
     // History is gone, so nothing can reach the old project's media any more.
     releaseUnreachableAssets();
-    set({
+    set((s) => ({
+      view: "editor",
       project: history.current,
       past: [],
       future: [],
@@ -551,7 +1050,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selectedClipId: null,
       selectedClipIds: [],
       toasts: [],
-    });
+      openProjectIds: [fresh.id],
+      projectSummaries: upsertProjectSummary(s.projectSummaries, fresh),
+    }));
     previewAudio.stop();
     scheduleAutosave();
   },
@@ -559,14 +1060,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   replaceProject(project) {
     // Keep the history service and store state in lockstep — never let them
     // desync (the history service is the source of truth for execute/undo).
-    history.reset(project);
+    const session = makeSession(project);
+    projectSessions.clear();
+    projectSessions.set(project.id, session);
+    history = session.history;
     set({
+      view: "editor",
       project: history.current,
       past: [],
       future: [],
       playheadUs: 0,
       selectedClipId: null,
       selectedClipIds: [],
+      openProjectIds: [project.id],
+      projectSummaries: [summarizeProject(history.current)],
       // A toast outliving the project it referred to is a trap: its Undo
       // would act on history that no longer exists.
       toasts: [],
@@ -577,19 +1084,33 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     // NOTE: media blobs are persisted on import/removal ONLY (mediaLibrary),
     // never here — persisting source files on every keystroke was a 2GB-per-
     // -10-keystrokes IndexedDB write amplification bug.
-    set(history.execute(command));
+    const next = history.execute(command);
+    set((s) => ({
+      ...next,
+      projectSummaries: upsertProjectSummary(s.projectSummaries, next.project),
+    }));
     scheduleAutosave();
   },
 
   undo() {
     const snapshot = history.undo();
-    if (snapshot) set(snapshot);
+    if (snapshot) {
+      set((s) => ({
+        ...snapshot,
+        projectSummaries: upsertProjectSummary(s.projectSummaries, snapshot.project),
+      }));
+    }
     scheduleAutosave();
   },
 
   redo() {
     const snapshot = history.redo();
-    if (snapshot) set(snapshot);
+    if (snapshot) {
+      set((s) => ({
+        ...snapshot,
+        projectSummaries: upsertProjectSummary(s.projectSummaries, snapshot.project),
+      }));
+    }
     scheduleAutosave();
   },
 
@@ -598,6 +1119,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   toggleWorkspace: () => set((s) => ({ workspaceOpen: !s.workspaceOpen })),
   setWorkspaceOpen: (open) => set({ workspaceOpen: open }),
+  toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
+  setInspectorOpen: (open) => set({ inspectorOpen: open }),
+  setProjectsHubOpen: (open) => set({ projectsHubOpen: open }),
   setTextKind: (textKind) => set({ textKind }),
   setActiveTool: (tool) => set({ activeTool: tool, workspaceOpen: true }),
   setSelectedClip: (clipId) =>
@@ -1895,7 +2419,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       label: "Change aspect ratio",
       apply(draft) {
         draft.aspectRatio = aspect;
-        draft.canvas = { ...draft.canvas, ...makeCanvas(aspect, draft.canvas.fps) };
+        const nextCanvas = makeCanvas(aspect, draft.canvas.fps);
+        draft.canvas = {
+          ...nextCanvas,
+          backgroundColor: draft.canvas.backgroundColor || nextCanvas.backgroundColor,
+        };
+      },
+    });
+  },
+
+  setCanvasBackground(color) {
+    get().execute({
+      label: "Change canvas background",
+      coalesceKey: "canvas-bg",
+      apply(draft) {
+        draft.canvas = { ...draft.canvas, backgroundColor: color };
       },
     });
   },
@@ -1903,7 +2441,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   renameProject(name) {
     // Renaming is a lightweight UI edit — mutate without flooding history.
     history.replace({ ...get().project, name, updatedAt: Date.now() });
-    set({ project: history.current });
+    set((s) => ({
+      project: history.current,
+      projectSummaries: upsertProjectSummary(s.projectSummaries, history.current),
+    }));
     scheduleAutosave();
   },
 }));
@@ -1912,6 +2453,67 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 // Helpers
 // ---------------------------------------------------------------------------
 
+async function activateProject(
+  id: string,
+  set: (partial: Partial<EditorStore> | ((s: EditorStore) => Partial<EditorStore>)) => void,
+  get: () => EditorStore,
+  options?: { skipSaveOutgoing?: boolean },
+): Promise<void> {
+  if (get().view === "editor" && get().project.id === id) {
+    return;
+  }
+
+  playbackController.pause();
+  previewAudio.stop();
+  if (!options?.skipSaveOutgoing && get().view === "editor") {
+    snapshotActiveSession(get());
+    await flushAutosave();
+  }
+
+  const cached = projectSessions.get(id);
+  if (cached) {
+    projectSessions.clear();
+    projectSessions.set(id, cached);
+    history = cached.history;
+    const snap = history.snapshot();
+    releaseUnreachableAssets();
+    set((s) => ({
+      view: "editor",
+      project: snap.project,
+      past: snap.past,
+      future: snap.future,
+      playheadUs: cached.playheadUs,
+      zoom: cached.zoom,
+      selectedClipId: cached.selectedClipId,
+      selectedClipIds: cached.selectedClipIds,
+      collapsedTrackIds: cached.collapsedTrackIds,
+      filmstrips: cached.filmstrips,
+      waveforms: cached.waveforms,
+      toasts: [],
+      openProjectIds: [id],
+      projectSummaries: upsertProjectSummary(s.projectSummaries, history.current),
+    }));
+    persistOpenProjectIds([id]);
+    void projectRepository.setLastProjectId(id).catch(() => {});
+    return;
+  }
+
+  const saved = await projectRepository.load(id).catch(() => null);
+  if (!saved) return;
+  projectSessions.clear();
+  await hydrateFromSaved(saved, set);
+  releaseUnreachableAssets();
+  const activeId = history.current.id;
+  set((s) => ({
+    view: "editor",
+    openProjectIds: [activeId],
+    projectSummaries: upsertProjectSummary(s.projectSummaries, history.current),
+    toasts: [],
+  }));
+  persistOpenProjectIds([activeId]);
+  void projectRepository.setLastProjectId(activeId).catch(() => {});
+}
+
 async function hydrateFromSaved(
   saved: EditorProject,
   set: (partial: Partial<EditorStore>) => void,
@@ -1919,8 +2521,17 @@ async function hydrateFromSaved(
   const { assets, filmstrips, waveforms } =
     await mediaLibrary.restoreAssets(saved.mediaAssets);
 
-  const restored = migrateWordTimings({ ...saved, mediaAssets: assets });
-  history.reset(restored);
+  const firstThumb =
+    saved.thumbnail ??
+    Object.values(filmstrips).find((strip) => strip.length > 0)?.[0];
+  const restored = migrateWordTimings({
+    ...saved,
+    mediaAssets: assets,
+    ...(firstThumb ? { thumbnail: firstThumb } : {}),
+  });
+  const session = makeSession(restored, { filmstrips, waveforms });
+  projectSessions.set(restored.id, session);
+  history = session.history;
   set({
     project: history.current,
     past: [],
@@ -1928,8 +2539,10 @@ async function hydrateFromSaved(
     filmstrips,
     waveforms,
     playheadUs: 0,
+    zoom: 60,
     selectedClipId: null,
     selectedClipIds: [],
+    collapsedTrackIds: [],
   });
 
   // Decode audio for preview playback.
@@ -1940,7 +2553,7 @@ async function hydrateFromSaved(
 
 async function enrichAsset(
   asset: MediaAsset,
-  set: (partial: Partial<EditorStore>) => void,
+  set: (partial: Partial<EditorStore> | ((s: EditorStore) => Partial<EditorStore>)) => void,
   get: () => EditorStore,
 ): Promise<void> {
   try {
@@ -1950,6 +2563,15 @@ async function enrichAsset(
     };
     if (filmstrip) {
       patch.filmstrips = { ...get().filmstrips, [asset.id]: filmstrip };
+      // Stamp the first visual thumbnail onto the project metadata (without
+      // pushing onto undo history) so the Projects Home card shows a real frame.
+      if (filmstrip[0] && !get().project.thumbnail) {
+        const withThumb = { ...get().project, thumbnail: filmstrip[0] };
+        history.replace(withThumb);
+        patch.project = history.current;
+        patch.projectSummaries = upsertProjectSummary(get().projectSummaries, history.current);
+        scheduleAutosave();
+      }
     }
     set(patch);
   } catch (err) {

@@ -2,7 +2,19 @@
  * TimelineEngine — pure query functions over EditorProject.
  * No React, no DOM. Used by both the UI and the export pipeline.
  */
-import type { TimelineClip, TimelineTrack, TrackType } from "../model/types";
+import type { AspectRatioId, EditorProject, TimelineClip, TimelineTrack, TrackType } from "../model/types";
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  aspectRatio: AspectRatioId;
+  durationUs: number;
+  clipCount: number;
+  assetCount: number;
+  thumbnail?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface ActiveClip {
   clip: TimelineClip;
@@ -96,4 +108,20 @@ export function projectDurationUs(project: { tracks: TimelineTrack[] }): number 
     }
   }
   return max;
+}
+
+export function summarizeProject(project: EditorProject): ProjectSummary {
+  let clipCount = 0;
+  for (const track of project.tracks) clipCount += track.clips.length;
+  return {
+    id: project.id,
+    name: project.name,
+    aspectRatio: project.aspectRatio,
+    durationUs: projectDurationUs(project),
+    clipCount,
+    assetCount: project.mediaAssets.length,
+    thumbnail: project.thumbnail,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+  };
 }

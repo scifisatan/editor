@@ -3,13 +3,13 @@
 import { useEffect, useState } from "react";
 import { useEditorStore } from "@/lib/stores/editorStore";
 import ExportDialog from "./export/ExportDialog";
-import type { AspectRatioId } from "@/lib/editor/model/types";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
-import { Logo } from "@/components/brand/Logo";
-import { Button, IconButton, Segmented, Tooltip, cx } from "@/components/ui";
+import { Button, IconButton, Tooltip, cx } from "@/components/ui";
 import {
+  IconArrowLeft,
   IconExport,
   IconPanelLeft,
+  IconPanelRight,
   IconRatioLandscape,
   IconRatioPortrait,
   IconRatioSquare,
@@ -17,13 +17,6 @@ import {
   IconUndo,
 } from "@/components/icons";
 
-const ASPECTS: Array<{ value: AspectRatioId; icon: React.ReactNode; title: string }> = [
-  { value: "9:16", icon: <IconRatioPortrait size={14} />, title: "Vertical 9:16" },
-  { value: "1:1", icon: <IconRatioSquare size={14} />, title: "Square 1:1" },
-  { value: "16:9", icon: <IconRatioLandscape size={14} />, title: "Landscape 16:9" },
-];
-
-/** Relative time, coarse on purpose — "2 minutes ago" is the useful precision. */
 function agoLabel(fromMs: number): string {
   const seconds = Math.round((Date.now() - fromMs) / 1000);
   if (seconds < 45) return "just now";
@@ -35,8 +28,6 @@ function agoLabel(fromMs: number): string {
 function SaveIndicator() {
   const saveState = useEditorStore((s) => s.saveState);
   const lastSavedAt = useEditorStore((s) => s.lastSavedAt);
-  // The label is relative, so it goes stale sitting still. Ticking only while
-  // something has been saved keeps an idle editor from re-rendering forever.
   const [, setTick] = useState(0);
   useEffect(() => {
     if (saveState !== "saved" || lastSavedAt === null) return;
@@ -49,7 +40,8 @@ function SaveIndicator() {
   if (saveState === "error") {
     return (
       <Tooltip label="Your browser refused the write — it may be out of storage" side="bottom">
-        <span className="mr-1 shrink-0 cursor-default text-2xs font-medium text-danger">
+        <span className="mr-1 inline-flex shrink-0 cursor-default items-center gap-1.5 rounded-full border border-danger-line bg-danger-soft px-2 py-0.5 text-[10.5px] font-medium text-danger">
+          <span className="h-1.5 w-1.5 rounded-full bg-danger" />
           Not saved
         </span>
       </Tooltip>
@@ -57,7 +49,13 @@ function SaveIndicator() {
   }
 
   return (
-    <span className="mr-1 hidden shrink-0 text-2xs text-ink-faint sm:inline">
+    <span className="mr-1 hidden shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface-2/80 px-2 py-0.5 text-[10.5px] text-ink-muted md:inline-flex">
+      <span
+        className={cx(
+          "h-1.5 w-1.5 rounded-full",
+          saveState === "saving" ? "animate-pulse bg-warn" : "bg-success",
+        )}
+      />
       {saveState === "saving"
         ? "Saving…"
         : `Saved ${lastSavedAt ? agoLabel(lastSavedAt) : ""}`}
@@ -65,49 +63,69 @@ function SaveIndicator() {
   );
 }
 
+/**
+ * Single clean studio top bar.
+ *
+ * One control, one home:
+ * - Left panel toggle lives here (no duplicate `×` inside the panel).
+ * - Right inspector toggle lives here (no duplicate `×` inside the inspector).
+ * - Aspect ratio lives in the Right Inspector on desktop (`lg:`), and appears
+ *   in this header ONLY on compact viewports (`lg:hidden`) where the inspector
+ *   is not docked.
+ */
 export default function EditorHeader() {
   const project = useEditorStore((s) => s.project);
   const renameProject = useEditorStore((s) => s.renameProject);
-  const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
   const aspectSheetOpen = useEditorStore((s) => s.mobileSheetPanel === "aspect");
   const openMobileSheet = useEditorStore((s) => s.openMobileSheet);
   const closeMobileSheet = useEditorStore((s) => s.closeMobileSheet);
+  const returnToProjects = useEditorStore((s) => s.returnToProjects);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
   const canUndo = useEditorStore((s) => s.past.length > 0);
   const canRedo = useEditorStore((s) => s.future.length > 0);
   const workspaceOpen = useEditorStore((s) => s.workspaceOpen);
   const toggleWorkspace = useEditorStore((s) => s.toggleWorkspace);
+  const inspectorOpen = useEditorStore((s) => s.inspectorOpen);
+  const toggleInspector = useEditorStore((s) => s.toggleInspector);
   const [showExport, setShowExport] = useState(false);
 
   const durationUs = projectDurationUs(project);
   const isEmpty = durationUs <= 0;
 
   return (
-    <header className="relative z-20 flex h-[50px] sm:h-[52px] shrink-0 items-center gap-1.5 sm:gap-3 border-b border-line-subtle bg-surface-1 px-2 sm:px-3 edge-light">
-      {/* Panel toggle for desktop only */}
+    <header className="relative z-20 flex h-12 shrink-0 items-center gap-1.5 sm:gap-2.5 border-b border-line-subtle bg-surface-1 px-2 sm:px-3 edge-light">
+      {/* Back to Projects Home */}
+      <Tooltip label="Back to Projects" side="bottom">
+        <button
+          type="button"
+          onClick={() => void returnToProjects()}
+          aria-label="Back to Projects"
+          className="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-2/80 px-2 sm:px-2.5 text-xs font-medium text-ink-muted transition-colors duration-(--dur-1) hover:border-line-strong hover:bg-surface-3 hover:text-ink"
+        >
+          <IconArrowLeft size={14} />
+          <span className="hidden sm:inline">Projects</span>
+        </button>
+      </Tooltip>
+
+      <span aria-hidden className="hidden sm:block h-4 w-px bg-line-subtle" />
+
+      {/* Left panel toggle (desktop) */}
       <span className="hidden sm:flex">
         <IconButton
-          label="Toggle working panel  ⌘J / ⌘B"
+          label={workspaceOpen ? "Hide media panel  ⌘B" : "Show media panel  ⌘B"}
           icon={<IconPanelLeft size={16} />}
           onClick={toggleWorkspace}
-          aria-pressed={workspaceOpen}
+          active={workspaceOpen}
           size="sm"
         />
       </span>
 
-      {/* Logo: Mark-only on mobile, full wordmark on desktop */}
-      <span className="flex items-center gap-2 shrink-0">
-        <Logo size={26} />
-      </span>
-
-      <span aria-hidden className="hidden sm:block mx-0.5 h-4 w-px bg-line-subtle" />
-
-      {/* Project title input — flexible width on mobile */}
+      {/* Project title input */}
       <input
         className={cx(
-          "min-w-0 flex-1 sm:flex-initial sm:w-48 max-w-[130px] sm:max-w-none truncate rounded-md border border-transparent bg-transparent px-2 py-1",
-          "text-xs sm:text-[13px] font-medium tracking-[-0.01em] text-ink outline-none",
+          "min-w-0 flex-1 sm:flex-initial sm:w-56 max-w-[160px] sm:max-w-none truncate rounded-md border border-transparent bg-transparent px-2 py-1",
+          "text-xs sm:text-[13px] font-semibold tracking-[-0.015em] text-ink outline-none",
           "transition-colors duration-(--dur-1)",
           "hover:border-line hover:bg-surface-2",
           "focus:border-ring focus:bg-surface-2",
@@ -115,19 +133,19 @@ export default function EditorHeader() {
         value={project.name}
         onChange={(e) => renameProject(e.target.value)}
         aria-label="Project name"
-        placeholder="Untitled project"
+        placeholder="Untitled edit"
         spellCheck={false}
       />
 
-      {/* Mobile aspect ratio button. It opens the aspect sheet, which names
-          each format and where it is used; tap-to-cycle made the user guess
-          what the next tap would do, and left that sheet unreachable. */}
+      {/* Compact aspect ratio trigger — ONLY shown below `lg:` where the
+          Right Inspector (which owns Canvas Format on desktop) is not docked. */}
       <button
+        type="button"
         onClick={() => (aspectSheetOpen ? closeMobileSheet() : openMobileSheet("aspect"))}
         aria-label={`Aspect ratio: ${project.aspectRatio}. Change aspect ratio.`}
         aria-haspopup="dialog"
         aria-expanded={aspectSheetOpen}
-        className="flex sm:hidden h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-2 px-1.5 text-2xs font-medium text-ink transition-colors hover:bg-surface-3 active:bg-surface-4"
+        className="flex lg:hidden h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface-2 px-2 text-2xs font-medium text-ink transition-colors hover:bg-surface-3 active:bg-surface-4"
       >
         {project.aspectRatio === "9:16" ? (
           <IconRatioPortrait size={12} />
@@ -139,41 +157,12 @@ export default function EditorHeader() {
         <span className="font-mono text-[10px] tabular-nums">{project.aspectRatio}</span>
       </button>
 
-      {/* Desktop segmented control */}
-      <div className="hidden sm:block">
-        <Segmented
-          size="sm"
-          ariaLabel="Canvas aspect ratio"
-          value={project.aspectRatio}
-          onChange={setAspectRatio}
-          options={ASPECTS.map((a) => ({
-            value: a.value,
-            title: a.title,
-            label: (
-              <>
-                {a.icon}
-                <span className="font-mono text-[10px] tabular-nums">{a.value}</span>
-              </>
-            ),
-          }))}
-        />
-      </div>
-
       <div className="flex-1" />
 
-      {/* Save state. One of the few places a text label earns its pixels: an
-          icon cannot say "3 minutes ago", and for an editor with no account
-          and no cloud, "is my work safe?" is the only trust question there is. */}
+      {/* Save status */}
       <SaveIndicator />
 
-      {/* Project duration readout */}
-      {!isEmpty && (
-        <span className="hidden sm:inline font-mono text-2xs tabular-nums text-ink-faint mr-1">
-          {(durationUs / 1e6).toFixed(1)}s
-        </span>
-      )}
-
-      {/* Undo / Redo buttons */}
+      {/* Undo / Redo */}
       <div className="flex items-center gap-0.5 shrink-0">
         <IconButton
           label="Undo  ⌘Z"
@@ -189,12 +178,22 @@ export default function EditorHeader() {
           disabled={!canRedo}
           size="sm"
         />
-
       </div>
 
-      <span aria-hidden className="hidden sm:block mx-0.5 h-4 w-px bg-line-subtle" />
+      {/* Right inspector toggle (wide desktop) */}
+      <span className="hidden lg:flex">
+        <IconButton
+          label={inspectorOpen ? "Hide inspector  ⌘I" : "Show inspector  ⌘I"}
+          icon={<IconPanelRight size={16} />}
+          onClick={toggleInspector}
+          active={inspectorOpen}
+          size="sm"
+        />
+      </span>
 
-      {/* Export button — compact on mobile, full button on desktop */}
+      <span aria-hidden className="hidden sm:block h-4 w-px bg-line-subtle" />
+
+      {/* Export CTA */}
       <Tooltip
         label={isEmpty ? "Add a clip to the timeline first" : "Render and download"}
         side="bottom"
@@ -202,8 +201,8 @@ export default function EditorHeader() {
         <Button
           variant="primary"
           size="sm"
-          className="shrink-0 px-2 sm:px-3 h-7 sm:h-8"
-          icon={<IconExport size={14} />}
+          className="shrink-0 px-2.5 sm:px-3.5 h-7 sm:h-7.5 font-semibold shadow-e1"
+          icon={<IconExport size={13} />}
           disabled={isEmpty}
           onClick={() => setShowExport(true)}
         >

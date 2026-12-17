@@ -263,6 +263,9 @@ export interface EditorProject {
   createdAt: number;
   updatedAt: number;
 
+  /** Optional poster thumbnail data URL (captured from first visual asset). */
+  thumbnail?: string;
+
   canvas: CanvasConfig;
   aspectRatio: AspectRatioId;
 

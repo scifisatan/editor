@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import EditorHeader from "./EditorHeader";
+import ProjectsHome from "./projects/ProjectsHome";
 import Sidebar from "./Sidebar";
+import InspectorSidebar from "./InspectorSidebar";
 import { ToolNavigation } from "./Workspace";
 import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
@@ -153,6 +155,7 @@ function useTimelineSplit() {
 
 export default function Editor() {
   const initialize = useEditorStore((s) => s.initialize);
+  const view = useEditorStore((s) => s.view);
   const browserSupported = useEditorStore((s) => s.browserSupported);
   const toasts = useEditorStore((s) => s.toasts);
   const dismissToast = useEditorStore((s) => s.dismissToast);
@@ -224,9 +227,10 @@ export default function Editor() {
       useEditorStore.getState().mobileSheetPanel !== null && window.matchMedia("(max-width: 640px)").matches;
 
     const onKey = (e: KeyboardEvent) => {
+      const store = useEditorStore.getState();
+      if (store.view !== "editor") return;
       if (focusOwns(e)) return;
       if (modalIsOpen()) return;
-      const store = useEditorStore.getState();
 
       // Modifier-led commands resolve first: `e.key` for ⌘C is still "c", so
       // letting them fall through to the plain-key switch below would fire
@@ -262,6 +266,10 @@ export default function Editor() {
           case "b":
             e.preventDefault();
             store.toggleWorkspace();
+            return;
+          case "i":
+            e.preventDefault();
+            store.toggleInspector();
             return;
         }
       }
@@ -364,121 +372,117 @@ export default function Editor() {
     // delay budget: the first costs 400ms, neighbours open instantly while the
     // group stays "warm". Per-tooltip timers made scanning a toolbar feel slow.
     <TooltipProvider delay={400} closeDelay={80}>
-      {/* `select-none` is scoped to the drag surfaces (timeline, scrubber,
-          preview stage) rather than sitting here on the shell. On the root it
-          also made the export dialog's error message uncopyable — precisely
-          when a user is already frustrated and trying to help themselves. */}
-      <div className="flex h-[100svh] w-screen flex-col overflow-hidden bg-bg text-ink">
-        {!browserSupported && (
-          <div
-            role="alert"
-            className="flex items-center justify-center gap-2 border-b border-warn-line bg-warn-soft px-4 py-2 text-2xs leading-relaxed text-warn"
-          >
-            <IconAlert size={14} className="shrink-0" />
-            <span>
-              This browser does not support WebCodecs (VideoDecoder / VideoEncoder).
-              Import, preview and export may be unavailable — please use a recent
-              version of Chrome, Edge or Safari.
-            </span>
-          </div>
-        )}
-
-        <EditorHeader />
-
-        <div ref={splitAreaRef} className="flex min-h-0 flex-1">
-          <Sidebar mobile={isMobile} />
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <VideoPreview />
-          </main>
-        </div>
-        {isMobile ? (
-          <>
-            <div className="shrink-0 border-t border-line-subtle bg-surface-1 px-2 py-1">
-              <MobileScrubber />
-            </div>
-            {/* Clip actions (only while selected) sit next to the timeline
-                they act on; the tool row is the single, always-present nav. */}
-            <MobileDock />
-            <ToolNavigation mobile />
-          </>
-        ) : (
-          <>
-            {/* Split handle. `separator` with aria-orientation is the role a
-                screen reader announces as a resizable divider. */}
+      {view === "home" ? (
+        <ProjectsHome />
+      ) : (
+        <div className="flex h-[100svh] w-screen flex-col overflow-hidden bg-bg text-ink">
+          {!browserSupported && (
             <div
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Resize timeline"
-              tabIndex={0}
-              onPointerDown={split.onPointerDown}
-              onKeyDown={split.onKeyDown}
-              className={[
-                "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
-                "border-t border-line-subtle bg-surface-1",
-                "transition-colors duration-(--dur-1)",
-                split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
-              ].join(" ")}
+              role="alert"
+              className="flex items-center justify-center gap-2 border-b border-warn-line bg-warn-soft px-4 py-2 text-2xs leading-relaxed text-warn"
             >
-              {/* Grip: a hint, not chrome — it only resolves on hover. */}
-              <span
-                aria-hidden
-                className={[
-                  "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
-                  "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
-                  split.dragging && "opacity-100",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-              />
+              <IconAlert size={14} className="shrink-0" />
+              <span>
+                This browser does not support WebCodecs (VideoDecoder / VideoEncoder).
+                Import, preview and export may be unavailable — please use a recent
+                version of Chrome, Edge or Safari.
+              </span>
             </div>
+          )}
 
-            {/* The timeline spans the full window width — the classic NLE cut:
-                library left, canvas top, inspector right, and the work surface
-                running edge to edge underneath all of it. */}
-            <Timeline
-              height={split.height}
-              expanded={split.expanded}
-              onToggleExpand={split.toggleExpanded}
-            />
-          </>
-        )}
+          <EditorHeader />
 
-        {/* Toast stack. On mobile it sits just above the dock rather than in
-            the middle of the screen: the Undo on a delete has to land under
-            the same thumb that just pressed Delete, or a one-handed user has
-            to re-grip the phone to take back what they did by accident. */}
-        {toasts.length > 0 && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.75rem)] z-50 flex flex-col items-center gap-1.5 px-3 sm:bottom-7"
-          >
-            {toasts.map((toast) => (
-              <div
-                key={toast.id}
-                className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border border-line bg-popover py-2.5 pl-3.5 pr-2 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
-              >
-                <IconInfo size={15} className="shrink-0 text-primary" />
-                <span className="min-w-0 truncate">{toast.message}</span>
-                {toast.action ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toast.action!.run();
-                      dismissToast(toast.id);
-                    }}
-                    className="ml-1 shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold text-primary transition-colors duration-(--dur-1) hover:bg-primary-soft active:bg-primary-soft/80"
-                  >
-                    {toast.action.label}
-                  </button>
-                ) : (
-                  <span className="w-1" />
-                )}
-              </div>
-            ))}
+          <div ref={splitAreaRef} className="flex min-h-0 flex-1">
+            <Sidebar mobile={isMobile} />
+            <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <VideoPreview />
+            </main>
+            {!isMobile && <InspectorSidebar />}
           </div>
-        )}
-      </div>
+          {isMobile ? (
+            <>
+              <div className="shrink-0 border-t border-line-subtle bg-surface-1 px-2 py-1">
+                <MobileScrubber />
+              </div>
+              {/* Clip actions (only while selected) sit next to the timeline
+                  they act on; the tool row is the single, always-present nav. */}
+              <MobileDock />
+              <ToolNavigation mobile />
+            </>
+          ) : (
+            <>
+              {/* Split handle. `separator` with aria-orientation is the role a
+                  screen reader announces as a resizable divider. */}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize timeline"
+                tabIndex={0}
+                onPointerDown={split.onPointerDown}
+                onKeyDown={split.onKeyDown}
+                className={[
+                  "group relative z-20 h-1.5 shrink-0 cursor-row-resize",
+                  "border-t border-line-subtle bg-surface-1",
+                  "transition-colors duration-(--dur-1)",
+                  split.dragging ? "bg-primary/40" : "hover:bg-primary/25",
+                ].join(" ")}
+              >
+                {/* Grip: a hint, not chrome — it only resolves on hover. */}
+                <span
+                  aria-hidden
+                  className={[
+                    "pointer-events-none absolute left-1/2 top-1/2 h-0.5 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                    "bg-line-strong opacity-0 transition-opacity duration-(--dur-1) group-hover:opacity-100",
+                    split.dragging && "opacity-100",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                />
+              </div>
+
+              {/* Full-width precision timeline */}
+              <Timeline
+                height={split.height}
+                expanded={split.expanded}
+                onToggleExpand={split.toggleExpanded}
+              />
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Toast stack — shared across Home and Editor views */}
+      {toasts.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.75rem)] z-50 flex flex-col items-center gap-1.5 px-3 sm:bottom-7"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border border-line bg-popover py-2.5 pl-3.5 pr-2 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
+            >
+              <IconInfo size={15} className="shrink-0 text-primary" />
+              <span className="min-w-0 truncate">{toast.message}</span>
+              {toast.action ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toast.action!.run();
+                    dismissToast(toast.id);
+                  }}
+                  className="ml-1 shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold text-primary transition-colors duration-(--dur-1) hover:bg-primary-soft active:bg-primary-soft/80"
+                >
+                  {toast.action.label}
+                </button>
+              ) : (
+                <span className="w-1" />
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </TooltipProvider>
   );
 }

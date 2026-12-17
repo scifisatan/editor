@@ -64,15 +64,11 @@ export default function TimelinePlayhead({
         boxShadow: "0 0 6px var(--cobalt-glow)",
       }}
     >
-      {/* Handle — a flag sitting in the ruler band. */}
+      {/* Handle — a tapered cinema scrubber flag sitting in the ruler band. */}
       <div
-        // Sticky rather than absolute: the ruler is pinned to the top of the
-        // scroll container, so its scrubber flag has to stay with it instead of
-        // sliding away up the timeline. Centring is done with a margin — a
-        // `left` offset would make it stick horizontally too.
-        className="pointer-events-auto sticky top-0 -ml-[6px] flex w-[13px] cursor-ew-resize items-start justify-center rounded-b-[4px] bg-primary shadow-e1"
+        className="pointer-events-auto sticky top-0 -ml-[6.5px] flex w-[14px] cursor-ew-resize items-start justify-center rounded-t-[2px] rounded-b-[5px] bg-primary shadow-e1"
         title="Drag to scrub"
-        style={{ height: RULER_HEIGHT - 12 }}
+        style={{ height: RULER_HEIGHT - 10 }}
         onPointerDown={(e) => {
           e.preventDefault();
           e.stopPropagation();

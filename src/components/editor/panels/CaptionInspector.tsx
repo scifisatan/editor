@@ -39,9 +39,9 @@ export default function CaptionInspector({ clipId }: { clipId: string }) {
   if (!clip?.caption) return null;
 
   return (
-    <section className="space-y-3.5 rounded-lg border border-line bg-surface-2 p-3.5">
+    <section className="space-y-3.5 rounded-xl border border-line-subtle bg-surface-2/80 p-3.5">
       <header className="flex items-center gap-2">
-        <span className="flex h-6 w-6 items-center justify-center rounded-[7px] bg-surface-3 text-track-caption">
+        <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-surface-3 text-track-caption">
           <IconType size={13} />
         </span>
         <h3 className="text-2xs font-semibold uppercase tracking-[0.09em] text-ink-muted">

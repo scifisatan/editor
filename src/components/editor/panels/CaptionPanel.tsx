@@ -4,14 +4,13 @@ import { useEffect, useRef } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import CaptionStylePicker from "./CaptionStylePicker";
 import CaptionInspector, { CaptionGlobalStyleControls } from "./CaptionInspector";
-import { Button, Notice, SectionLabel, cx } from "@/components/ui";
-import { IconAlert, IconCaptions, IconSpark } from "@/components/icons";
+import { Button, Disclosure, SectionLabel, cx } from "@/components/ui";
+import { IconCaptions, IconInfo, IconSpark } from "@/components/icons";
 
 /**
- * Captions, as a section of the Text tool. Not a tool of its own: captions
- * are text on the video, so they live where the rest of the text does.
- * The data stays separate — caption clips carry clip-relative word timings
- * (INV-CAPTION-001) and share one style, unlike per-clip text overlays.
+ * Captions, as a section of the Text tool.
+ * Caption clips carry clip-relative word timings (INV-CAPTION-001) and share
+ * one global style, unlike per-clip text overlays.
  */
 export default function CaptionSection() {
   const generating = useEditorStore((s) => s.generatingCaptions);
@@ -19,8 +18,7 @@ export default function CaptionSection() {
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
-  // Select the active caption's id, not the playhead: the panel then
-  // re-renders when the caption under the playhead changes, not every frame.
+  // Select the active caption's id, not raw playheadUs (INV-UI-004).
   const activeCaptionId = useEditorStore((s) => {
     const t = s.playheadUs;
     return (
@@ -34,9 +32,6 @@ export default function CaptionSection() {
   const activeCaption = captions.find((c) => c.id === activeCaptionId);
   const selected = captions.find((c) => c.id === selectedClipId);
 
-  // Selecting a caption on the timeline opens the Text tool, where this
-  // section sits below the text entry. Bring the segment editor into view
-  // rather than leaving it below the fold.
   const editorRef = useRef<HTMLDivElement>(null);
   const selectedId = selected?.caption ? selected.id : null;
   useEffect(() => {
@@ -44,48 +39,60 @@ export default function CaptionSection() {
   }, [selectedId]);
 
   return (
-    <section aria-label="Captions" className="space-y-4 border-t border-line pt-5">
-      <div>
+    <section aria-label="Captions" className="space-y-3.5 border-t border-line-subtle pt-4">
+      <div className="space-y-1">
         <SectionLabel
           trailing={
             captions.length > 0 ? (
-              <span className="font-mono text-2xs text-ink-faint tabular-nums">
+              <span className="font-mono text-[10px] tabular-nums text-ink-faint">
                 {captions.length} segments
               </span>
-            ) : undefined
+            ) : (
+              <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[9.5px] font-medium uppercase tracking-wider text-ink-faint">
+                Demo
+              </span>
+            )
           }
         >
           <span className="inline-flex items-center gap-1.5">
             <IconCaptions size={13} /> Captions
           </span>
         </SectionLabel>
-        <p className="text-xs leading-relaxed text-ink-muted">
-          Timed to speech with word highlights. One style applies to every caption.
+        <p className="text-[11px] leading-relaxed text-ink-faint">
+          Word-synced subtitles styled globally across your edit.
         </p>
       </div>
 
       <Button
         block
+        size="sm"
         loading={generating}
-        icon={<IconSpark size={16} />}
+        icon={<IconSpark size={14} />}
         onClick={() => void generateCaptions("auto")}
       >
         {generating
-          ? "Preparing demo captions…"
+          ? "Generating demo captions…"
           : captions.length > 0
             ? "Regenerate demo captions"
             : "Generate demo captions"}
       </Button>
 
-      <Notice tone="warn" icon={<IconAlert size={13} />}>
-        Demo transcription uses sample text and simulated timings. It does not transcribe your
-        audio.
-      </Notice>
+      <p className="flex items-start gap-1.5 rounded-lg border border-line-subtle bg-surface-2/60 px-2.5 py-2 text-[10.5px] leading-relaxed text-ink-faint">
+        <IconInfo size={12} className="mt-0.5 shrink-0 text-warn" />
+        <span>Demo mode generates sample text with simulated timings (no audio upload).</span>
+      </p>
 
       {captions.length > 0 && (
-        <details className="rounded-lg border border-line p-3">
-          <summary className="cursor-pointer py-1 text-sm font-medium">Transcript</summary>
-          <div className="mt-2 max-h-72 space-y-1 overflow-y-auto pr-1">
+        <Disclosure
+          title="Transcript"
+          defaultOpen
+          badge={
+            <span className="font-mono text-[10px] tabular-nums text-ink-faint">
+              {captions.length}
+            </span>
+          }
+        >
+          <div className="max-h-60 space-y-1 overflow-y-auto pr-0.5">
             {captions
               .slice()
               .sort((a, b) => a.startUs - b.startUs)
@@ -95,16 +102,17 @@ export default function CaptionSection() {
                 return (
                   <button
                     key={clip.id}
+                    type="button"
                     aria-pressed={selectedClipId === clip.id}
                     onClick={() => {
                       setSelectedClip(clip.id);
                       playbackController.seekTo(clip.startUs);
                     }}
                     className={cx(
-                      "group relative block w-full rounded-md border px-3 py-2 text-left transition-colors duration-150",
+                      "group relative block w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors duration-(--dur-1)",
                       isCurrent
-                        ? "border-primary-line bg-primary-soft"
-                        : "border-transparent bg-surface-2 hover:border-line-strong",
+                        ? "border-primary-line bg-primary-soft/60"
+                        : "border-transparent bg-surface-1/70 hover:border-line hover:bg-surface-3/60",
                     )}
                   >
                     <span
@@ -114,10 +122,10 @@ export default function CaptionSection() {
                         isCurrent ? "opacity-100" : "opacity-0",
                       )}
                     />
-                    <span className="block text-sm leading-snug text-ink line-clamp-2">
+                    <span className="block text-xs leading-snug text-ink line-clamp-2">
                       {clip.caption?.text}
                     </span>
-                    <span className="mt-1 block font-mono text-xs tabular-nums text-ink-faint">
+                    <span className="mt-1 block font-mono text-[10px] tabular-nums text-ink-faint">
                       {(clip.startUs / 1e6).toFixed(1)}s →{" "}
                       {((clip.startUs + clip.durationUs) / 1e6).toFixed(1)}s
                     </span>
@@ -125,23 +133,18 @@ export default function CaptionSection() {
                 );
               })}
           </div>
-        </details>
+        </Disclosure>
       )}
 
       {selected?.caption && (
-        <div ref={editorRef} className="scroll-mt-4">
+        <div ref={editorRef} className="scroll-mt-4 lg:hidden">
           <CaptionInspector clipId={selected.id} />
         </div>
       )}
 
       {captions.length > 0 && (
-        <div className="space-y-4" aria-label="All captions">
-          <div>
-            <SectionLabel>All captions</SectionLabel>
-            <p className="text-xs leading-relaxed text-ink-muted">
-              These style settings apply to every caption in your video.
-            </p>
-          </div>
+        <div className="space-y-3.5 pt-1" aria-label="All captions">
+          <SectionLabel>Caption style</SectionLabel>
           <CaptionStylePicker />
           <CaptionGlobalStyleControls />
         </div>

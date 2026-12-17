@@ -166,14 +166,17 @@ export function defaultTracks(): TimelineTrack[] {
   ];
 }
 
-export function createEmptyProject(name = "Untitled project"): EditorProject {
+export function createEmptyProject(
+  name = "Untitled project",
+  aspectRatio: AspectRatioId = "9:16",
+): EditorProject {
   return {
     id: uid("proj-"),
     name,
     createdAt: Date.now(),
     updatedAt: Date.now(),
-    canvas: makeCanvas("9:16"),
-    aspectRatio: "9:16",
+    canvas: makeCanvas(aspectRatio),
+    aspectRatio,
     tracks: defaultTracks(),
     mediaAssets: [],
     captionStyleId: "hormozi",

@@ -52,6 +52,8 @@ import {
   IconPlus,
   IconScissors,
   IconTrash,
+  IconTrimLeft,
+  IconTrimRight,
   IconType,
   IconVolume,
   IconVolumeMute,
@@ -106,16 +108,13 @@ const SHORTCUT_GROUPS: Array<{
       [["\u2318A"], "Select all clips"],
       [["Esc"], "Clear selection"],
       [["\u2212", "="], "Zoom out / in"],
+      [["\u2318B"], "Toggle tools panel"],
+      [["\u2318I"], "Toggle inspector"],
       [["\u2318Z"], "Undo"],
       [["\u21e7\u2318Z"], "Redo"],
     ],
   },
 ];
-
-/** The only per-frame text in the toolbar, isolated so it re-renders alone. */
-function PlayheadSeconds() {
-  return <>{useEditorStore((s) => (s.playheadUs / 1e6).toFixed(2))}</>;
-}
 
 export default function Timeline({
   height,
@@ -405,12 +404,10 @@ export default function Timeline({
           then the zoom slider narrows), so scrolling only ever kicks in on a
           genuinely tiny window instead of being the normal state. */}
       <div
-        className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle px-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle bg-surface-1 px-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         style={{ height: TOOLBAR_HEIGHT }}
       >
-        {/* The toolbar keeps only MODE controls — snapping. Everything that
-            acts on a selection or a location lives in the right-click menu
-            (see the ContextMenu below), so the row stays quiet and stable. */}
+        {/* Snapping mode */}
         <IconButton
           label={snapEnabled ? "Snapping on  N" : "Snapping off  N"}
           icon={<IconMagnet size={14} />}
@@ -420,35 +417,102 @@ export default function Timeline({
           onClick={() => toggleSnapping()}
         />
 
-        {/* Selected timing, said at rest: where the clip sits is the first
-            thing you need before trimming it, and the lane only shows it as
-            geometry. */}
-        {selected && selectionCount <= 1 ? (
-          <span
-            className="ml-1 min-w-0 truncate font-mono text-[11px] tabular-nums text-ink-muted"
-            aria-live="polite"
-          >
-            <span className="text-ink">{formatTimecode(selected.clip.startUs)}</span>
-            {" → "}
-            <span className="text-ink">{formatTimecode(selected.clip.startUs + selected.clip.durationUs)}</span>
-            <span className="text-ink-faint"> · {(selected.clip.durationUs / 1e6).toFixed(1)}s</span>
-          </span>
-        ) : selectionCount > 1 ? (
-          <span className="ml-1 shrink-0 text-[11px] text-ink-muted" aria-live="polite">
-            {selectionCount} clips selected
+        {/* Contextual direct-action bar — exposes Split, Trim Left/Right,
+            Duplicate and Delete directly in the toolbar (structural absence:
+            only actions valid for the selected clip kind appear). */}
+        {selectionKind !== "none" && selected ? (
+          <>
+            <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line-subtle" />
+            <div className="flex shrink-0 items-center gap-1">
+              {TOOLBAR_ITEMS[selectionKind].includes("split") && (
+                <Tooltip label="Split at playhead  S" side="top">
+                  <button
+                    type="button"
+                    disabled={!canSplitSelection}
+                    onClick={() => useEditorStore.getState().splitSelectedAtPlayhead()}
+                    className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface-3 disabled:pointer-events-none disabled:opacity-35"
+                  >
+                    <IconScissors size={13} />
+                    <span>Split</span>
+                  </button>
+                </Tooltip>
+              )}
+              {TOOLBAR_ITEMS[selectionKind].includes("split") && (
+                <>
+                  <IconButton
+                    label="Trim start to playhead  Q"
+                    icon={<IconTrimLeft size={14} />}
+                    size="sm"
+                    tooltipSide="top"
+                    disabled={!canSplitSelection}
+                    onClick={() => useEditorStore.getState().trimSelectionToSide("left")}
+                  />
+                  <IconButton
+                    label="Trim end to playhead  W"
+                    icon={<IconTrimRight size={14} />}
+                    size="sm"
+                    tooltipSide="top"
+                    disabled={!canSplitSelection}
+                    onClick={() => useEditorStore.getState().trimSelectionToSide("right")}
+                  />
+                </>
+              )}
+              {TOOLBAR_ITEMS[selectionKind].includes("merge-captions") && canMerge && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    useEditorStore
+                      .getState()
+                      .mergeSelectedCaptions(selectedClipIds[0], selectedClipIds[1])
+                  }
+                  className="flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface-2 px-2 text-[11px] font-medium text-ink transition-colors hover:bg-surface-3"
+                >
+                  <IconCaptions size={13} />
+                  <span>Merge</span>
+                </button>
+              )}
+              <IconButton
+                label="Duplicate  ⌘D"
+                icon={<IconCopy size={14} />}
+                size="sm"
+                tooltipSide="top"
+                onClick={() => duplicateSelectedClips()}
+              />
+              <IconButton
+                label={selectionCount > 1 ? `Delete ${selectionCount} clips  Del` : "Delete clip  Del"}
+                icon={<IconTrash size={14} />}
+                size="sm"
+                tooltipSide="top"
+                className="hover:text-danger"
+                onClick={() => deleteSelectedClips()}
+              />
+            </div>
+
+            <span aria-hidden className="mx-0.5 hidden h-4 w-px shrink-0 bg-line-subtle md:block" />
+
+            {selectionCount <= 1 ? (
+              <span
+                className="hidden min-w-0 truncate rounded-md bg-surface-2/80 px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-muted md:inline"
+                aria-live="polite"
+              >
+                <span className="text-ink">{formatTimecode(selected.clip.startUs)}</span>
+                {" → "}
+                <span className="text-ink">{formatTimecode(selected.clip.startUs + selected.clip.durationUs)}</span>
+                <span className="text-ink-faint"> · {(selected.clip.durationUs / 1e6).toFixed(1)}s</span>
+              </span>
+            ) : (
+              <span className="shrink-0 rounded-md bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary" aria-live="polite">
+                {selectionCount} selected
+              </span>
+            )}
+          </>
+        ) : hasContent ? (
+          <span className="ml-1 hidden truncate text-[11px] text-ink-faint md:inline">
+            Click a clip to split, trim, or inspect
           </span>
         ) : null}
 
         <div className="flex-1" />
-
-        {/* Hidden on narrow windows: the transport above the timeline already
-            shows this exact value, so it is pure duplication to spend width on
-            here when the primary controls need it. */}
-        <span className="hidden shrink-0 font-mono text-xs tabular-nums text-ink-muted lg:inline">
-          <PlayheadSeconds />s
-        </span>
-
-        <span aria-hidden className="mx-1 hidden h-5 w-px shrink-0 bg-line-subtle lg:block" />
 
         {/* --------------------------------------------------------- zoom */}
         <div className="flex min-w-0 items-center gap-1">
@@ -919,12 +983,12 @@ function NewLaneDropZone({
         }}
       >
         {empty ? (
-          <span className="pointer-events-none text-xs text-ink-faint">
-            Drag media here to start your edit — it lands on its own lane
+          <span className="pointer-events-none sticky left-0 w-[calc(100vw-168px)] text-center text-xs text-ink-faint">
+            Drag media here to start your edit
           </span>
         ) : hover ? (
-          <span className="pointer-events-none text-xs font-medium text-primary">
-            Release to add the layer above
+          <span className="pointer-events-none sticky left-0 w-[calc(100vw-168px)] text-center text-xs font-medium text-primary">
+            Release to add as a new layer
           </span>
         ) : null}
       </div>

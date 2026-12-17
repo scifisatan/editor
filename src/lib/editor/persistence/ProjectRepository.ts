@@ -12,6 +12,8 @@
  *    structured-clones values; the project model is plain data.
  */
 import type { EditorProject, MediaAsset } from "../model/types";
+import { summarizeProject, type ProjectSummary } from "../timeline/TimelineEngine";
+export { summarizeProject, type ProjectSummary };
 
 const DB_NAME = "ugc-editor";
 const DB_VERSION = 1;
@@ -95,6 +97,23 @@ export class ProjectRepository {
     });
   }
 
+  /**
+   * Persists a project without updating `lastProjectId` (e.g. background saves
+   * or duplicating an inactive project).
+   */
+  async saveProjectOnly(project: EditorProject): Promise<void> {
+    const plain = structuredClone(project);
+    plain.updatedAt = Date.now();
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_PROJECTS], "readwrite");
+      tx.objectStore(STORE_PROJECTS).put(plain);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB save aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB save failed"));
+    });
+  }
+
   async load(id: string): Promise<EditorProject | null> {
     const project = await withRequest<EditorProject | undefined>(
       [STORE_PROJECTS],
@@ -109,22 +128,35 @@ export class ProjectRepository {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([STORE_PROJECTS, STORE_META], "readwrite");
       tx.objectStore(STORE_PROJECTS).delete(id);
-      // Pointer cleanup in the same transaction; it is re-derived on next
-      // load if it pointed at the deleted project.
-      tx.objectStore(STORE_META).delete("lastProjectId");
+      const meta = tx.objectStore(STORE_META);
+      const getReq = meta.get("lastProjectId") as IDBRequest<string | undefined>;
+      getReq.onsuccess = () => {
+        if (getReq.result === id) {
+          meta.delete("lastProjectId");
+        }
+      };
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error("IndexedDB delete aborted"));
       tx.onerror = () => reject(tx.error ?? new Error("IndexedDB delete failed"));
     });
   }
 
-  async list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>> {
-    const all = await withRequest<EditorProject[]>(
+  async listAll(): Promise<EditorProject[]> {
+    return withRequest<EditorProject[]>(
       [STORE_PROJECTS],
       "readonly",
       (get) => get(STORE_PROJECTS).getAll() as IDBRequest<EditorProject[]>,
     );
+  }
+
+  async list(): Promise<Array<Pick<EditorProject, "id" | "name" | "updatedAt">>> {
+    const all = await this.listAll();
     return all.map((p) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt }));
+  }
+
+  async listSummaries(): Promise<ProjectSummary[]> {
+    const all = await this.listAll();
+    return all.map(summarizeProject).sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   async getLastProjectId(): Promise<string | null> {
@@ -134,6 +166,37 @@ export class ProjectRepository {
       (get) => get(STORE_META).get("lastProjectId") as IDBRequest<string | undefined>,
     );
     return id ?? null;
+  }
+
+  async setLastProjectId(id: string): Promise<void> {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_META], "readwrite");
+      tx.objectStore(STORE_META).put(id, "lastProjectId");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB meta save aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB meta save failed"));
+    });
+  }
+
+  async getOpenProjectIds(): Promise<string[]> {
+    const ids = await withRequest<string[] | undefined>(
+      [STORE_META],
+      "readonly",
+      (get) => get(STORE_META).get("openProjectIds") as IDBRequest<string[] | undefined>,
+    );
+    return Array.isArray(ids) ? ids : [];
+  }
+
+  async saveOpenProjectIds(ids: string[]): Promise<void> {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_META], "readwrite");
+      tx.objectStore(STORE_META).put([...ids], "openProjectIds");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB meta save aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB meta save failed"));
+    });
   }
 }
 

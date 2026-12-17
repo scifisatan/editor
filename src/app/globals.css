@@ -31,60 +31,60 @@
    ========================================================================= */
 
 :root {
-  /* --- Surfaces — each step is a real elevation, not a random shade. ----- */
-  --bg: #08090c;
-  --bg-sunken: #050609;
-  --surface-1: #0e1014;
-  --surface-2: #14171d;
-  --surface-3: #1b1f27;
-  --surface-4: #232833;
+  /* --- Surfaces — neutral darkroom obsidian ramp (zero blue cast so video
+     colors judge accurately on the stage). -------------------------------- */
+  --bg: #09090b;
+  --bg-sunken: #050506;
+  --surface-1: #101012;
+  --surface-2: #17171a;
+  --surface-3: #202024;
+  --surface-4: #2a2a30;
 
   /* --- Hairlines -------------------------------------------------------- */
-  --line-subtle: rgba(255, 255, 255, 0.055);
-  --line: rgba(255, 255, 255, 0.095);
+  --line-subtle: rgba(255, 255, 255, 0.06);
+  --line: rgba(255, 255, 255, 0.1);
   --line-strong: rgba(255, 255, 255, 0.18);
 
   /* --- Type ------------------------------------------------------------- */
-  --text: #eef1f6;
-  --text-muted: #98a1b1;
-  --text-faint: #5d6675;
+  --text: #f4f4f6;
+  --text-muted: #a1a1aa;
+  --text-faint: #676773;
 
-  /* --- Cobalt — interaction only, never decoration. --------------------- *
-   * Named for the pigment rather than the role: Coss owns the `accent` role
-   * name for its hover/highlight surface, and one token cannot mean both a
-   * saturated brand blue and a near-invisible hover wash. */
-  --cobalt: #4c6fff;
-  --cobalt-hover: #6684ff;
-  --cobalt-press: #3a59db;
+  /* --- Signature Accent — cinema vermilion (REC tally / splice tape). --- *
+   * Token names retain `--cobalt*` as internal aliases for backwards compat
+   * while expressing Reelcut's warm cinema studio accent everywhere. */
+  --cobalt: #f05a28;
+  --cobalt-hover: #ff6e3d;
+  --cobalt-press: #d44a1c;
   --cobalt-fg: #ffffff;
-  --cobalt-soft: rgba(76, 111, 255, 0.14);
-  --cobalt-line: rgba(76, 111, 255, 0.45);
-  --cobalt-glow: rgba(76, 111, 255, 0.35);
+  --cobalt-soft: rgba(240, 90, 40, 0.14);
+  --cobalt-line: rgba(240, 90, 40, 0.44);
+  --cobalt-glow: rgba(240, 90, 40, 0.34);
 
-  /* --- Brand gradient — logo + AI affordances only. --------------------- */
-  --brand-a: #4c6fff;
-  --brand-b: #a45cff;
-  --brand-c: #ff5c8a;
+  /* --- Brand gradient — logo + primary creation affordances only. ------- */
+  --brand-a: #f05a28;
+  --brand-b: #f58220;
+  --brand-c: #e53e55;
 
   /* --- Semantic --------------------------------------------------------- */
-  --danger: #ff5f6b;
-  --danger-soft: rgba(255, 95, 107, 0.12);
-  --danger-line: rgba(255, 95, 107, 0.34);
-  --warn: #ffb020;
-  --warn-soft: rgba(255, 176, 32, 0.1);
-  --warn-line: rgba(255, 176, 32, 0.3);
-  --success: #37d399;
-  --success-soft: rgba(55, 211, 153, 0.14);
-  --info: #58b0ff;
-  --info-soft: rgba(88, 176, 255, 0.13);
+  --danger: #f43f5e;
+  --danger-soft: rgba(244, 63, 94, 0.12);
+  --danger-line: rgba(244, 63, 94, 0.34);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.11);
+  --warn-line: rgba(245, 158, 11, 0.32);
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.14);
 
-  /* --- Track identity — hue-separated, deliberately clear of cobalt. ---- */
-  --track-video: #8ea3c4;
-  --track-audio: #37d399;
-  --track-caption: #a98bff;
-  --track-hook: #ffb020;
-  --track-cta: #ff5c8a;
-  --track-text: #22c7c7;
+  /* --- Track identity — crisp, hue-separated, distinct from vermilion. -- */
+  --track-video: #60a5fa;
+  --track-audio: #34d399;
+  --track-caption: #fbbf24;
+  --track-hook: #fb923c;
+  --track-cta: #f43f5e;
+  --track-text: #2dd4bf;
 
   /* --- Radii ------------------------------------------------------------ *
    * Retuned one step tighter than before so Coss's `rounded-lg` control
@@ -227,9 +227,9 @@
   --shadow-e3: var(--shadow-3);
   --shadow-glow: 0 0 0 1px var(--cobalt-line), 0 8px 28px -10px var(--cobalt-glow);
 
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
-  --font-heading: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-heading: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
   --text-2xs: 10px;
   --text-2xs--line-height: 13px;
@@ -370,9 +370,9 @@ input[type="range"]:disabled {
 .stage-backdrop {
   background:
     radial-gradient(
-      ellipse 80% 60% at 50% 0%,
-      rgba(76, 111, 255, 0.07),
-      transparent 70%
+      ellipse 70% 55% at 50% 42%,
+      rgba(255, 255, 255, 0.025),
+      transparent 72%
     ),
     var(--bg-sunken);
 }
@@ -382,11 +382,10 @@ input[type="range"]:disabled {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.017) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.017) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(ellipse 70% 70% at 50% 50%, #000 30%, transparent 100%);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 68% 68% at 50% 48%, #000 10%, transparent 100%);
+  opacity: 0.5;
 }
 
 .brand-gradient {

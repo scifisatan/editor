@@ -27,12 +27,14 @@ export default function MobileSheet({
   desktop = false,
   onClose,
   title,
+  headerContent,
   children,
 }: {
   open: boolean;
   desktop?: boolean;
   onClose: () => void;
   title: string;
+  headerContent?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const sheetRef = useRef<HTMLElement>(null);
@@ -127,7 +129,13 @@ export default function MobileSheet({
 
   return (
     <div
-      className={cx(desktop ? "relative h-full min-h-0 shrink-0 overflow-hidden border-r border-line-subtle bg-surface-1" : "fixed inset-0 z-40", desktop && (open ? "w-[300px]" : "w-0 border-r-0"), !open && "pointer-events-none")}
+      className={cx(
+        desktop
+          ? "relative h-full min-h-0 shrink-0 overflow-hidden border-r border-line-subtle bg-surface-1 transition-[width] duration-(--dur-2) ease-out"
+          : "fixed inset-0 z-40",
+        desktop && (open ? "w-[308px]" : "w-0 border-r-0"),
+        !open && "pointer-events-none",
+      )}
       aria-hidden={!open}
       inert={!open}
     >
@@ -148,7 +156,7 @@ export default function MobileSheet({
         aria-modal={desktop ? undefined : true}
         aria-label={title}
         className={cx(
-          desktop ? "flex h-full w-[300px] flex-col" : "absolute inset-x-0 bottom-0 flex h-[62dvh] max-h-[76dvh] flex-col",
+          desktop ? "flex h-full w-[308px] flex-col" : "absolute inset-x-0 bottom-0 flex h-[62dvh] max-h-[76dvh] flex-col",
           !desktop && "rounded-t-2xl border-t border-line bg-surface-1 shadow-e3 edge-light",
           "transition-transform duration-(--dur-3) ease-out",
           desktop || open ? "translate-y-0" : "translate-y-full",
@@ -170,16 +178,25 @@ export default function MobileSheet({
           />
         </div>
 
-        <header className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3 py-2.5 pl-4">
-          <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.01em] text-ink">
-            {title}
-          </h2>
-          <IconButton
-            label="Close"
-            icon={<IconClose size={16} />}
-            onClick={onClose}
-            size="sm"
-          />
+        <header
+          className={cx(
+            "flex h-11 shrink-0 items-center border-b border-line-subtle",
+            desktop && headerContent ? "px-0" : "gap-2 px-3.5",
+          )}
+        >
+          {headerContent ?? (
+            <h2 className="flex-1 text-xs font-semibold tracking-[-0.01em] text-ink">
+              {title}
+            </h2>
+          )}
+          {!desktop && (
+            <IconButton
+              label="Close"
+              icon={<IconClose size={15} />}
+              onClick={onClose}
+              size="sm"
+            />
+          )}
         </header>
 
         <div className="pb-safe min-h-0 flex-1 overflow-hidden">

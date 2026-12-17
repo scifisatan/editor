@@ -2,12 +2,13 @@
 
 import { useEditorStore } from "@/lib/stores/editorStore";
 import type { TimelineClip } from "@/lib/editor/model/types";
-import { ColorWell, Field, NumberInput, TextInput } from "@/components/ui";
+import { Button, ColorWell, Field, NumberInput, TextInput } from "@/components/ui";
+import { IconTrash } from "@/components/icons";
 
 /**
- * Shared inspector for the two text-overlay tracks (hooks and CTAs). Both edit
- * the same `overlay` payload, so they share one control surface — the only
- * difference is whether the colour well drives the fill or the plate behind it.
+ * Shared inspector for text-overlay tracks (hooks, CTAs, plain text).
+ * `hideHeader` omits the internal heading when mounted inside the Right
+ * Inspector (whose header already names the selected clip kind).
  */
 export function OverlayCard({
   clip,
@@ -15,33 +16,38 @@ export function OverlayCard({
   icon,
   tone,
   colorMode,
+  hideHeader = false,
 }: {
   clip: TimelineClip;
   title: string;
   icon: React.ReactNode;
   tone: string;
   colorMode: "text" | "background";
+  hideHeader?: boolean;
 }) {
   const updateOverlay = useEditorStore((s) => s.updateOverlay);
   const updateOverlayStyle = useEditorStore((s) => s.updateOverlayStyle);
   const trimClip = useEditorStore((s) => s.trimClip);
+  const deleteClipById = useEditorStore((s) => s.deleteClipById);
 
   const overlay = clip.overlay;
   if (!overlay) return null;
 
   return (
-    <section className="space-y-3.5 rounded-lg border border-line bg-surface-2 p-3.5">
-      <header className="flex items-center gap-2">
-        <span
-          className="flex h-6 w-6 items-center justify-center rounded-[7px] bg-surface-3"
-          style={{ color: tone }}
-        >
-          {icon}
-        </span>
-        <h3 className="text-2xs font-semibold uppercase tracking-[0.09em] text-ink-muted">
-          {title}
-        </h3>
-      </header>
+    <section className="space-y-3.5 rounded-xl border border-line-subtle bg-surface-2/80 p-3.5">
+      {!hideHeader && (
+        <header className="flex items-center gap-2">
+          <span
+            className="flex h-6 w-6 items-center justify-center rounded-lg bg-surface-3"
+            style={{ color: tone }}
+          >
+            {icon}
+          </span>
+          <h3 className="flex-1 text-2xs font-semibold uppercase tracking-[0.09em] text-ink-muted">
+            {title}
+          </h3>
+        </header>
+      )}
 
       <TextInput
         value={overlay.text}
@@ -81,13 +87,13 @@ export function OverlayCard({
       <div className="grid grid-cols-2 gap-2">
         {colorMode === "text" ? (
           <ColorWell
-            label="Text color"
+            label="Color"
             value={overlay.style.color}
             onChange={(color) => updateOverlayStyle(clip.id, { color })}
           />
         ) : (
           <ColorWell
-            label="Background color"
+            label="Fill"
             value={overlay.style.backgroundColor ?? "#FF2D55E6"}
             onChange={(backgroundColor) => updateOverlayStyle(clip.id, { backgroundColor })}
           />
@@ -111,7 +117,7 @@ export function OverlayCard({
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <Field label="Horizontal position" hint={`${Math.round(overlay.position.x * 100)}%`}>
+        <Field label="Pos X" hint={`${Math.round(overlay.position.x * 100)}%`}>
           <div className="flex h-[30px] items-center">
             <input
               type="range"
@@ -128,7 +134,7 @@ export function OverlayCard({
             />
           </div>
         </Field>
-        <Field label="Vertical position" hint={`${Math.round(overlay.position.y * 100)}%`}>
+        <Field label="Pos Y" hint={`${Math.round(overlay.position.y * 100)}%`}>
           <div className="flex h-[30px] items-center">
             <input
               type="range"
@@ -146,6 +152,16 @@ export function OverlayCard({
           </div>
         </Field>
       </div>
+
+      <Button
+        variant="danger"
+        size="sm"
+        block
+        icon={<IconTrash size={13} />}
+        onClick={() => deleteClipById(clip.id)}
+      >
+        Delete {title.toLowerCase()}
+      </Button>
     </section>
   );
 }
@@ -154,10 +170,11 @@ export function OverlayCard({
 export function SuggestionButton({ text, onClick }: { text: string; onClick: () => void }) {
   return (
     <button
+      type="button"
       onClick={onClick}
-      className="group flex w-full items-start gap-2 rounded-md border border-transparent bg-surface-2 px-3 py-2.5 text-left transition-colors duration-150 hover:border-primary-line hover:bg-surface-3"
+      className="group flex w-full cursor-pointer items-start gap-2 rounded-lg border border-line-subtle bg-surface-1/80 px-3 py-2 text-left transition-colors duration-(--dur-1) hover:border-primary-line hover:bg-surface-3/70"
     >
-      <span className="mt-px text-sm leading-snug text-ink-muted transition-colors group-hover:text-ink">
+      <span className="mt-px text-xs leading-snug text-ink-muted transition-colors group-hover:text-ink">
         <span className="text-ink-faint">“</span>
         {text}
         <span className="text-ink-faint">”</span>

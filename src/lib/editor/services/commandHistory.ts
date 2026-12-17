@@ -109,11 +109,16 @@ export class CommandHistory {
     this.lastCoalesceKey = undefined;
   }
 
-  private snapshot() {
+  /** Returns the current project plus shallow copies of the undo/redo stacks. */
+  snapshot(): {
+    project: EditorProject;
+    past: EditorProject[];
+    future: EditorProject[];
+  } {
     return {
       project: this.project,
-      past: this.past,
-      future: this.future,
+      past: [...this.past],
+      future: [...this.future],
     };
   }
 }

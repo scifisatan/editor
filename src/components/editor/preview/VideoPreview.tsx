@@ -26,6 +26,7 @@ import {
   IconRestart,
   IconStepBack,
   IconStepForward,
+  IconUpload,
 } from "@/components/icons";
 
 /**
@@ -56,7 +57,9 @@ function PlayheadSeconds({ className }: { className?: string }) {
 export default function VideoPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const stageInputRef = useRef<HTMLInputElement>(null);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
+  const [stageDragging, setStageDragging] = useState(false);
   /** True while the frame on screen is stale because nothing could decode. */
   const [awaitingMedia, setAwaitingMedia] = useState(false);
   const project = useEditorStore((s) => s.project);
@@ -65,6 +68,8 @@ export default function VideoPreview() {
   const toggleLoop = useEditorStore((s) => s.toggleLoop);
   const setSelectedClip = useEditorStore((s) => s.setSelectedClip);
   const toggleClipSelection = useEditorStore((s) => s.toggleClipSelection);
+  const addMainVideo = useEditorStore((s) => s.addMainVideo);
+  const importQueue = useEditorStore((s) => s.importQueue);
 
   // Measure the available area and size the stage to fit inside it.
   //
@@ -431,20 +436,70 @@ export default function VideoPreview() {
             className="block h-full w-full"
           />
 
-          {/* The largest surface in the app was a featureless black rectangle
-              on first run. A quiet placeholder gives it a job: say what the
-              frame is and where content comes from. */}
+          {/* Interactive empty stage — lets creators drop or pick video directly
+              on the canvas instead of hunting through the sidebar. */}
           {isEmpty && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2.5 px-6 text-center">
-              <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-line-subtle bg-white/[0.03] text-ink-faint">
-                <IconFilm size={20} />
-              </span>
-              <span className="text-xs font-medium text-ink-muted">
-                Nothing on the timeline yet
-              </span>
-              <span className="max-w-56 text-2xs leading-relaxed text-ink-faint">
-                Import a clip from the Media panel, then add it to the timeline to see it here.
-              </span>
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setStageDragging(true);
+              }}
+              onDragLeave={() => setStageDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setStageDragging(false);
+                if (e.dataTransfer.files?.length) {
+                  void addMainVideo(e.dataTransfer.files);
+                }
+              }}
+              className={cx(
+                "absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center transition-colors duration-(--dur-1)",
+                stageDragging
+                  ? "bg-primary-soft/45 ring-2 ring-inset ring-primary"
+                  : "bg-gradient-to-b from-surface-1/40 to-bg-sunken/80",
+              )}
+            >
+              <input
+                ref={stageInputRef}
+                type="file"
+                accept="video/*,image/*,.mp4,.webm,.mov,.png,.jpg,.jpeg,.webp"
+                multiple
+                hidden
+                onChange={async (e) => {
+                  if (e.target.files?.length) {
+                    await addMainVideo(e.target.files);
+                  }
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                disabled={!!importQueue}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  stageInputRef.current?.click();
+                }}
+                className={cx(
+                  "group/cta flex cursor-pointer flex-col items-center gap-2.5 rounded-2xl border border-dashed px-6 py-5 transition-all duration-(--dur-1)",
+                  stageDragging
+                    ? "border-primary bg-primary-soft/60"
+                    : "border-line hover:border-primary-line hover:bg-surface-2/80",
+                )}
+              >
+                <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary ring-1 ring-inset ring-primary-line transition-transform duration-(--dur-1) group-hover/cta:scale-105">
+                  {stageDragging ? <IconUpload size={20} /> : <IconFilm size={20} />}
+                </span>
+                <span className="text-xs font-semibold tracking-[-0.01em] text-ink">
+                  {importQueue
+                    ? `Importing ${importQueue.done + 1} of ${importQueue.total}…`
+                    : stageDragging
+                      ? "Drop to start editing"
+                      : "Drop video here or click to start"}
+                </span>
+                <span className="max-w-48 text-[11px] leading-relaxed text-ink-faint">
+                  MP4, MOV, WebM · {project.aspectRatio} ({project.canvas.width}×{project.canvas.height})
+                </span>
+              </button>
             </div>
           )}
 
@@ -474,11 +529,11 @@ export default function VideoPreview() {
         </div>
       </div>
 
-      {/* Desktop transport — hidden on mobile where dock provides primary playback */}
-      <div className="hidden sm:flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface-1 p-1 shadow-e2 edge-light">
+      {/* Desktop transport — floating darkroom studio capsule */}
+      <div className="hidden sm:flex shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-1/95 px-1.5 py-1 shadow-e2 backdrop-blur-sm edge-light">
         <IconButton
-          label="Restart"
-          icon={<IconRestart size={15} />}
+          label="Restart  Home"
+          icon={<IconRestart size={14} />}
           size="sm"
           tooltipSide="top"
           disabled={isEmpty}
@@ -486,7 +541,7 @@ export default function VideoPreview() {
         />
         <IconButton
           label="Previous frame  ←"
-          icon={<IconStepBack size={15} />}
+          icon={<IconStepBack size={14} />}
           size="sm"
           tooltipSide="top"
           disabled={isEmpty}
@@ -498,24 +553,25 @@ export default function VideoPreview() {
           side="top"
         >
           <button
+            type="button"
             onClick={togglePlay}
             disabled={isEmpty}
             aria-label={isPlaying ? "Pause" : "Play"}
             className={cx(
-              "mx-0.5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg",
-              "bg-primary text-primary-foreground shadow-e1 transition-colors duration-(--dur-1)",
-              "hover:bg-primary-hover active:bg-primary-press",
-              "disabled:pointer-events-none disabled:opacity-40",
+              "mx-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg",
+              "bg-primary text-primary-foreground shadow-e1 transition-all duration-(--dur-1)",
+              "hover:bg-primary-hover active:scale-95 active:bg-primary-press",
+              "disabled:pointer-events-none disabled:opacity-35",
               !isPlaying && "pl-0.5",
             )}
           >
-            {isPlaying ? <IconPause size={16} /> : <IconPlay size={16} />}
+            {isPlaying ? <IconPause size={15} /> : <IconPlay size={15} />}
           </button>
         </Tooltip>
 
         <IconButton
           label="Next frame  →"
-          icon={<IconStepForward size={15} />}
+          icon={<IconStepForward size={14} />}
           size="sm"
           tooltipSide="top"
           disabled={isEmpty}
@@ -524,7 +580,7 @@ export default function VideoPreview() {
 
         <IconButton
           label={loopPlayback ? "Loop on" : "Loop off"}
-          icon={<IconLoop size={15} />}
+          icon={<IconLoop size={14} />}
           size="sm"
           tooltipSide="top"
           active={loopPlayback}
@@ -532,10 +588,10 @@ export default function VideoPreview() {
           onClick={toggleLoop}
         />
 
-        <div className="mx-1.5 h-5 w-px bg-line-subtle" />
+        <div className="mx-1.5 h-4 w-px bg-line-subtle" />
 
-        <span className="pr-2 font-mono text-xs tabular-nums">
-          <PlayheadSeconds className="text-ink" />
+        <span className="px-2 font-mono text-[11.5px] tabular-nums">
+          <PlayheadSeconds className="font-semibold text-ink" />
           <span className="text-ink-faint"> / {(durationUs / 1e6).toFixed(2)}s</span>
         </span>
       </div>
