@@ -534,7 +534,7 @@ export function MenuItem({
   return (
     <MenuPrimitive.Item
       className={cn(
-        "flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium outline-none transition-colors data-highlighted:bg-accent",
+        "flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium outline-none transition-colors data-highlighted:bg-accent data-disabled:cursor-default data-disabled:opacity-40",
         variant === "destructive" ? "text-danger data-highlighted:bg-danger-soft" : "text-ink",
         className,
       )}

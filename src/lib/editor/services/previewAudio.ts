@@ -39,7 +39,9 @@ export class PreviewAudioController {
     if (this.decodeFailures.size > 0 && this.buffers.size === 0) return;
     const ctx = this.ensureContext();
     void ctx.resume();
-    const t0 = ctx.currentTime + 0.05;
+    // The playhead is anchored to this same clock at this same moment, so any
+    // lead added here is audio lag. → INV-AUDIO-001
+    const t0 = ctx.currentTime;
     const durationUs = Math.max(projectDurationUs(project), 1);
     const events = collectAudioEvents(project, (id) => project.mediaAssets.find((a) => a.id === id)?.metadata.hasAudio ?? true);
 

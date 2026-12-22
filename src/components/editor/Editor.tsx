@@ -12,7 +12,7 @@ import VideoPreview from "./preview/VideoPreview";
 import Timeline from "./timeline/Timeline";
 import MobileScrubber from "./mobile/MobileScrubber";
 import MobileDock from "./mobile/MobileDock";
-import { fieldOwnsKey } from "./keyboardFocus";
+import { chordKeepsPlainShortcut, fieldOwnsKey } from "./keyboardFocus";
 import { TooltipProvider } from "@/components/ui";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { IconAlert, IconInfo } from "@/components/icons";
@@ -180,14 +180,31 @@ export default function Editor() {
    */
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      const { saveState, isExporting } = useEditorStore.getState();
-      if (saveState === "saving" || saveState === "error" || isExporting) {
+      const { saveState, isExporting, unstoredAssetIds, project } = useEditorStore.getState();
+      const mediaAtRisk = project.mediaAssets.some((a) => unstoredAssetIds.includes(a.id));
+      if (saveState === "saving" || saveState === "error" || isExporting || mediaAtRisk) {
         e.preventDefault();
         e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  // A file dropped where nothing accepts it makes the browser OPEN it, which
+  // replaces the editor. Drop zones handle their own events first. → INV-UI-006
+  useEffect(() => {
+    const refuse = (e: DragEvent) => {
+      if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", refuse);
+    window.addEventListener("drop", refuse);
+    return () => {
+      window.removeEventListener("dragover", refuse);
+      window.removeEventListener("drop", refuse);
+    };
   }, []);
 
   // Keyboard shortcuts
@@ -271,7 +288,20 @@ export default function Editor() {
             e.preventDefault();
             store.toggleInspector();
             return;
+          case "a":
+            e.preventDefault();
+            store.selectClips(store.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+            return;
+          // Autosave already covers this; the chord exists because hands press
+          // it anyway, and the browser's "Save page" dialog is never wanted.
+          case "s":
+            e.preventDefault();
+            void store.saveNow();
+            return;
         }
+        // Any other chord belongs to the browser, not to the bare-letter
+        // shortcuts below.
+        if (!chordKeepsPlainShortcut(e.key)) return;
       }
 
       switch (e.key) {
@@ -318,16 +348,6 @@ export default function Editor() {
           if (store.selectedClipIds.length > 0) {
             e.preventDefault();
             store.deleteSelectedClips();
-          }
-          break;
-        case "a":
-        case "A":
-          if (e.metaKey || e.ctrlKey) {
-            e.preventDefault();
-            const ids = store.project.tracks.flatMap((t) =>
-              t.clips.map((c) => c.id),
-            );
-            store.selectClips(ids);
           }
           break;
         case "Escape":
@@ -464,7 +484,7 @@ export default function Editor() {
               className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border border-line bg-popover py-2.5 pl-3.5 pr-2 text-xs font-medium text-ink shadow-e3 backdrop-blur-sm animate-rise"
             >
               <IconInfo size={15} className="shrink-0 text-primary" />
-              <span className="min-w-0 truncate">{toast.message}</span>
+              <span className="line-clamp-3 min-w-0 break-words">{toast.message}</span>
               {toast.action ? (
                 <button
                   type="button"

@@ -202,6 +202,19 @@ class MediaEngineImpl {
     return this.images.has(assetId);
   }
 
+  /** Oriented display dimensions and container rotation for an opened video session. */
+  async getVideoDisplayDimensions(
+    assetId: string,
+  ): Promise<{ width: number; height: number; rotation: number } | null> {
+    const s = this.sessions.get(assetId);
+    if (!s?.videoTrack) return null;
+    const width = (await s.videoTrack.getDisplayWidth()) || s.videoTrack.codedWidth || 0;
+    const height = (await s.videoTrack.getDisplayHeight()) || s.videoTrack.codedHeight || 0;
+    if (width <= 0 || height <= 0) return null;
+    const rotation = await s.videoTrack.getRotation();
+    return { width, height, rotation };
+  }
+
   /** Known frame duration (µs) for an asset, or a 30fps default before stats resolve. */
   getFrameStepUs(assetId: string): number {
     const s = this.sessions.get(assetId);
@@ -263,8 +276,11 @@ class MediaEngineImpl {
         hasAudio: !!s.audioTrack,
       };
       if (s.videoTrack) {
-        meta.width = s.videoTrack.codedWidth || undefined;
-        meta.height = s.videoTrack.codedHeight || undefined;
+        // Record oriented display dimensions (after rotation + pixel aspect
+        // ratio), not raw coded sensor dimensions, so TransformGizmo bounds
+        // and UI badges match decoded upright frames (INV-DECODE-004).
+        meta.width = (await s.videoTrack.getDisplayWidth()) || s.videoTrack.codedWidth || undefined;
+        meta.height = (await s.videoTrack.getDisplayHeight()) || s.videoTrack.codedHeight || undefined;
         meta.codec = (await s.videoTrack.getCodec()) ?? undefined;
         try {
           const stats = await s.videoTrack.computePacketStats(60);
@@ -272,7 +288,7 @@ class MediaEngineImpl {
         } catch {
           meta.fps = undefined;
         }
-        meta.rotation = s.videoTrack.rotation;
+        meta.rotation = await s.videoTrack.getRotation();
       }
       if (s.audioTrack) {
         meta.audioCodec = (await s.audioTrack.getCodec()) ?? undefined;

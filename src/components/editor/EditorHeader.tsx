@@ -28,12 +28,24 @@ function agoLabel(fromMs: number): string {
 function SaveIndicator() {
   const saveState = useEditorStore((s) => s.saveState);
   const lastSavedAt = useEditorStore((s) => s.lastSavedAt);
+  const unstored = useEditorStore((s) => s.project.mediaAssets.filter((a) => s.unstoredAssetIds.includes(a.id)).length);
   const [, setTick] = useState(0);
   useEffect(() => {
     if (saveState !== "saved" || lastSavedAt === null) return;
     const id = setInterval(() => setTick((n) => n + 1), 30_000);
     return () => clearInterval(id);
   }, [saveState, lastSavedAt]);
+
+  if (unstored > 0 && saveState !== "error") {
+    return (
+      <Tooltip label={`Your browser had no room to store ${unstored === 1 ? "one of your files" : `${unstored} of your files`}. Export before closing this tab, or free up space and press ⌘S.`} side="bottom">
+        <span className="mr-1 inline-flex shrink-0 cursor-default items-center gap-1.5 rounded-full border border-danger-line bg-danger-soft px-2 py-0.5 text-[10.5px] font-medium text-danger">
+          <span className="h-1.5 w-1.5 rounded-full bg-danger" />
+          Media not saved
+        </span>
+      </Tooltip>
+    );
+  }
 
   if (saveState === "idle") return null;
 
@@ -204,6 +216,7 @@ export default function EditorHeader() {
           className="shrink-0 px-2.5 sm:px-3.5 h-7 sm:h-7.5 font-semibold shadow-e1"
           icon={<IconExport size={13} />}
           disabled={isEmpty}
+          aria-label="Export"
           onClick={() => setShowExport(true)}
         >
           <span className="hidden sm:inline">Export</span>

@@ -10,9 +10,11 @@ import {
   MIN_CLIP_DURATION_US,
   reconcileCaptionWords,
   deleteClip,
+  deleteClips,
   mergeCaptionClips,
   moveClip,
   splitClipAt,
+  resolveTrim,
   trimClip,
   trimClipToSide,
 } from "@/lib/editor/timeline/TimelineOperations";
@@ -181,6 +183,52 @@ describe("trimClip", () => {
   });
 });
 
+describe("a trim handle stops where the footage or a neighbour stops it (INV-TIME-003)", () => {
+  const end = (c: TimelineClip) => c.startUs + c.durationUs;
+
+  it("pulling the head of an untrimmed clip left does not slide the clip along the lane", () => {
+    const proj = project([track("video", "t1", [videoClip("v1", 5 * US, 4 * US, 0)])]);
+    trimClip(proj, "v1", { newStartUs: 3 * US, newDurationUs: 6 * US });
+    const c = proj.tracks[0].clips[0];
+    expect([c.startUs, end(c)]).toEqual([5 * US, 9 * US]);
+    expect(c.sourceStartUs).toBe(0);
+  });
+
+  it("recovers exactly the footage that was trimmed off, and no more", () => {
+    const proj = project([track("video", "t1", [videoClip("v1", 5 * US, 4 * US, 1 * US)])]);
+    trimClip(proj, "v1", { newStartUs: 2 * US, newDurationUs: 7 * US });
+    const c = proj.tracks[0].clips[0];
+    expect([c.startUs, end(c), c.sourceStartUs, c.sourceDurationUs]).toEqual([4 * US, 9 * US, 0, 5 * US]);
+  });
+
+  it("a head stopped by its neighbour leaves the tail alone", () => {
+    const tail = { ...videoClip("v2", 3 * US, 3 * US, 5 * US), sourceDurationUs: 10 * US };
+    const proj = project([track("video", "t1", [videoClip("v1", 0, 2 * US), tail])]);
+    trimClip(proj, "v2", { newStartUs: 1 * US, newDurationUs: 5 * US });
+    const c = proj.tracks[0].clips.find((x) => x.id === "v2")!;
+    expect([c.startUs, end(c)]).toEqual([2 * US, 6 * US]);
+  });
+
+  it("the drag preview and the commit agree", () => {
+    const proj = project([track("video", "t1", [videoClip("v1", 5 * US, 4 * US, 1 * US)])]);
+    const opts = { newStartUs: 1.5 * US };
+    const preview = resolveTrim(proj.tracks[0].clips, proj.tracks[0].clips[0], opts);
+    trimClip(proj, "v1", opts);
+    expect(proj.tracks[0].clips[0]).toMatchObject(preview);
+  });
+});
+
+describe("fixing a typo in a caption (INV-CAPTION-001)", () => {
+  it("the corrected word lights up when the misspelled one was spoken", () => {
+    const words = [
+      { text: "I", startUs: 0, endUs: 200_000 },
+      { text: "teh", startUs: 200_000, endUs: 500_000 },
+      { text: "best", startUs: 500_000, endUs: 900_000 },
+    ];
+    expect(reconcileCaptionWords(words, "I the best")).toEqual([words[0], { ...words[1], text: "the" }, words[2]]);
+  });
+});
+
 describe("moveClip", () => {
   it("moves a clip and clamps to non-negative positions", () => {
     const proj = project([track("video", "t1", [videoClip("v1", 1 * US, 1 * US)])]);
@@ -214,6 +262,118 @@ describe("deleteClip", () => {
     expect(deleteClip(proj, "v1")).toBe(true);
     expect(proj.tracks[0].clips.map((c) => c.id)).toEqual(["v2"]);
     expect(deleteClip(proj, "nope")).toBe(false);
+  });
+});
+
+describe("deleting footage closes the hole it leaves (INV-TIME-004)", () => {
+  const cap = (id: string, startUs: number, durationUs: number): TimelineClip => ({
+    id, startUs, durationUs, caption: { text: id, words: [] },
+  });
+  const starts = (t: TimelineTrack) => Object.fromEntries(t.clips.map((c) => [c.id, c.startUs / US]));
+  /** a 0–4, b 4–7, c 7–10 on the main lane. */
+  const main = () =>
+    track("video", "main", [videoClip("a", 0, 4 * US), videoClip("b", 4 * US, 3 * US), videoClip("c", 7 * US, 3 * US)]);
+
+  it("pulls later footage back and takes the deleted clip's captions with it", () => {
+    const proj = project([
+      track("caption", "cap", [cap("in-a", 1 * US, US), cap("in-b", 5 * US, US), cap("in-c", 8 * US, US)]),
+      main(),
+    ]);
+    const result = deleteClips(proj, ["b"]);
+    expect(starts(proj.tracks[1])).toEqual({ a: 0, c: 4 });
+    expect(starts(proj.tracks[0])).toEqual({ "in-a": 1, "in-c": 5 });
+    expect(result.captionsRemoved).toBe(1);
+    expect([3, 5, 9].map((t) => result.mapTime(t * US) / US)).toEqual([3, 4, 6]);
+  });
+
+  it("closes only the deleted clip's span, keeping a gap the user left on purpose", () => {
+    const proj = project([track("video", "main", [videoClip("a", 0, US), videoClip("b", 3 * US, US), videoClip("c", 6 * US, US)])]);
+    deleteClips(proj, ["b"]);
+    expect(starts(proj.tracks[0])).toEqual({ a: 0, c: 5 });
+  });
+
+  it("closes several holes at once", () => {
+    const proj = project([main(), track("text", "txt", [cap("title", 8 * US, US)])]);
+    deleteClips(proj, ["a", "b"]);
+    expect(starts(proj.tracks[0])).toEqual({ c: 0 });
+    expect(starts(proj.tracks[1])).toEqual({ title: 1 });
+  });
+
+  it("moves titles, b-roll and sounds with the footage but leaves a music bed whole", () => {
+    const proj = project([
+      main(),
+      track("video", "broll", [videoClip("cutaway", 8 * US, US)]),
+      track("text", "txt", [cap("title", 5 * US, US)]),
+      track("audio", "music", [videoClip("bed", 0, 10 * US)]),
+      track("audio", "sfx", [videoClip("whoosh", 7 * US, US)]),
+    ]);
+    deleteClips(proj, ["b"]);
+    expect(starts(proj.tracks[1])).toEqual({ cutaway: 5 });
+    // A title is the user's own writing: it moves to the cut, never vanishes.
+    expect(starts(proj.tracks[2])).toEqual({ title: 4 });
+    expect(proj.tracks[3].clips[0]).toMatchObject({ startUs: 0, durationUs: 10 * US });
+    expect(starts(proj.tracks[4])).toEqual({ whoosh: 4 });
+  });
+
+  it("never stacks two clips on one lane when the space closes", () => {
+    // "long" reaches into the hole from before it; "next" would land on top of it.
+    const proj = project([main(), track("text", "txt", [cap("long", 3 * US, 3 * US), cap("next", 7 * US, US)])]);
+    deleteClips(proj, ["b"]);
+    expect(starts(proj.tracks[1])).toEqual({ long: 3, next: 6 });
+  });
+
+  it("leaves everything else where it is when a caption, song or cutaway is deleted", () => {
+    const proj = project([
+      track("caption", "cap", [cap("one", 0, US), cap("two", 2 * US, US)]),
+      main(),
+      track("video", "broll", [videoClip("x", 0, US), videoClip("y", 2 * US, US)]),
+    ]);
+    deleteClips(proj, ["one", "x"]);
+    expect(starts(proj.tracks[0])).toEqual({ two: 2 });
+    expect(starts(proj.tracks[1])).toEqual({ a: 0, b: 4, c: 7 });
+    expect(starts(proj.tracks[2])).toEqual({ y: 2 });
+  });
+
+  it("keeps voiceover captions on the voiceover when the picture is cut", () => {
+    const proj = project([
+      track("caption", "cap", [cap("early", 1 * US, US), cap("over-b", 5 * US, US), cap("late", 11 * US, US)]),
+      main(),
+      track("audio", "vo", [videoClip("vo-1", 0, 9 * US), videoClip("vo-2", 10 * US, 3 * US)]),
+    ]);
+    proj.captionSourceTrackId = "vo";
+    deleteClips(proj, ["b"]);
+    // vo-1 spans the cut and stays put; vo-2 can only close up to its end.
+    expect(starts(proj.tracks[2])).toEqual({ "vo-1": 0, "vo-2": 9 });
+    expect(starts(proj.tracks[0])).toEqual({ early: 1, "over-b": 5, late: 10 });
+  });
+
+  it("deleting a voiceover clip removes its captions without moving the picture", () => {
+    const proj = project([
+      track("caption", "cap", [cap("one", 1 * US, US), cap("two", 6 * US, US)]),
+      main(),
+      track("audio", "vo", [videoClip("vo-1", 0, 4 * US), videoClip("vo-2", 5 * US, 3 * US)]),
+    ]);
+    proj.captionSourceTrackId = "vo";
+    deleteClips(proj, ["vo-1"]);
+    expect(starts(proj.tracks[0])).toEqual({ two: 6 });
+    expect(starts(proj.tracks[1])).toEqual({ a: 0, b: 4, c: 7 });
+  });
+
+  it("does not touch a locked lane", () => {
+    const proj = project([track("caption", "cap", [cap("in-b", 5 * US, US), cap("in-c", 8 * US, US)]), main()]);
+    proj.tracks[0].locked = true;
+    deleteClips(proj, ["b"]);
+    expect(starts(proj.tracks[0])).toEqual({ "in-b": 5, "in-c": 8 });
+  });
+
+  it("does not crossfade two clips that only became neighbours", () => {
+    const proj = project([main()]);
+    proj.tracks[0].transitions = [
+      { id: "ab", afterClipId: "a", type: "crossfade", durationUs: 500_000 },
+      { id: "bc", afterClipId: "b", type: "crossfade", durationUs: 500_000 },
+    ];
+    deleteClips(proj, ["b"]);
+    expect(proj.tracks[0].transitions).toEqual([]);
   });
 });
 

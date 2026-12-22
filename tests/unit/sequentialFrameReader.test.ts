@@ -20,10 +20,11 @@
  * If any of these fail, preview playback will stutter/bounce and exports
  * will contain frames from the wrong timestamps.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SequentialFrameReader,
   computeResizeDimensions,
+  videoSampleToBitmap,
 } from "@/lib/media/SequentialFrameReader";
 
 const FRAME_US = 33_333; // ~30fps
@@ -173,5 +174,159 @@ describe("SequentialFrameReader", () => {
     });
     expect(computeResizeDimensions(720, 1280, 1280)).toBeNull();
     expect(computeResizeDimensions(1920, 1080, undefined)).toBeNull();
+  });
+});
+
+describe("videoSampleToBitmap orientation (INV-DECODE-004)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubOffscreenCanvas() {
+    const canvases: Array<{
+      width: number;
+      height: number;
+      ctx: {
+        imageSmoothingEnabled: boolean;
+        imageSmoothingQuality: ImageSmoothingQuality;
+        clearRect: ReturnType<typeof vi.fn>;
+      };
+      transferToImageBitmap: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class FakeOffscreenCanvas {
+      width: number;
+      height: number;
+      ctx = {
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "low" as ImageSmoothingQuality,
+        clearRect: vi.fn(),
+      };
+      transferToImageBitmap = vi.fn(() => ({
+        width: this.width,
+        height: this.height,
+        close: vi.fn(),
+      }));
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        canvases.push(this);
+      }
+      getContext(kind: string) {
+        return kind === "2d" ? this.ctx : null;
+      }
+    }
+
+    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
+    return canvases;
+  }
+
+  it("bakes 90° rotation for a portrait video coded as landscape (full-res export and preview downscale)", async () => {
+    const canvases = stubOffscreenCanvas();
+    const createBitmap = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmap);
+
+    const draw = vi.fn();
+    const portraitSample = {
+      codedWidth: 1920,
+      codedHeight: 1080,
+      displayWidth: 1080,
+      displayHeight: 1920,
+      rotation: 90,
+      hasAlpha: false,
+      draw,
+      toCanvasImageSource: vi.fn(),
+    } as unknown as import("mediabunny").VideoSample;
+
+    // Export path (no maxDimension): full upright 1080×1920
+    const full = await videoSampleToBitmap(portraitSample);
+    expect(full.width).toBe(1080);
+    expect(full.height).toBe(1920);
+    expect(draw).toHaveBeenLastCalledWith(canvases[0].ctx, 0, 0, 1080, 1920);
+
+    // Preview path (maxDimension = 1080): downscaled upright 608×1080, never squashed unrotated
+    const preview = await videoSampleToBitmap(portraitSample, 1080, "medium");
+    expect(preview.width).toBe(608);
+    expect(preview.height).toBe(1080);
+    expect(draw).toHaveBeenLastCalledWith(canvases[0].ctx, 0, 0, 608, 1080);
+    expect(canvases[0].ctx.imageSmoothingQuality).toBe("medium");
+    // Reused the same OffscreenCanvas instance instead of reallocating per frame.
+    expect(canvases).toHaveLength(1);
+    expect(createBitmap).not.toHaveBeenCalled();
+  });
+
+  it("bakes 270° rotation for a landscape video coded as portrait and 180° for upside-down footage", async () => {
+    const canvases = stubOffscreenCanvas();
+    const createBitmap = vi.fn();
+    vi.stubGlobal("createImageBitmap", createBitmap);
+
+    const draw270 = vi.fn();
+    const landscapeSample = {
+      codedWidth: 1080,
+      codedHeight: 1920,
+      displayWidth: 1920,
+      displayHeight: 1080,
+      rotation: 270,
+      hasAlpha: false,
+      draw: draw270,
+      toCanvasImageSource: vi.fn(),
+    } as unknown as import("mediabunny").VideoSample;
+
+    const bmp270 = await videoSampleToBitmap(landscapeSample, 1080);
+    expect(bmp270.width).toBe(1080);
+    expect(bmp270.height).toBe(608);
+    expect(draw270).toHaveBeenCalledWith(canvases[0].ctx, 0, 0, 1080, 608);
+
+    const draw180 = vi.fn();
+    const flippedSample = {
+      codedWidth: 1920,
+      codedHeight: 1080,
+      displayWidth: 1920,
+      displayHeight: 1080,
+      rotation: 180,
+      hasAlpha: false,
+      draw: draw180,
+      toCanvasImageSource: vi.fn(),
+    } as unknown as import("mediabunny").VideoSample;
+
+    const bmp180 = await videoSampleToBitmap(flippedSample);
+    expect(bmp180.width).toBe(1920);
+    expect(bmp180.height).toBe(1080);
+    expect(draw180).toHaveBeenCalledWith(canvases[0].ctx, 0, 0, 1920, 1080);
+    expect(createBitmap).not.toHaveBeenCalled();
+  });
+
+  it("keeps the zero-canvas createImageBitmap fast path when rotation is 0", async () => {
+    const canvases = stubOffscreenCanvas();
+    const createBitmap = vi.fn(async (_src: unknown, opts?: ImageBitmapOptions) => ({
+      width: opts?.resizeWidth ?? 1920,
+      height: opts?.resizeHeight ?? 1080,
+      close: vi.fn(),
+    }));
+    vi.stubGlobal("createImageBitmap", createBitmap);
+
+    const draw = vi.fn();
+    const source = { kind: "video-frame" };
+    const sample = {
+      codedWidth: 1920,
+      codedHeight: 1080,
+      displayWidth: 1920,
+      displayHeight: 1080,
+      rotation: 0,
+      hasAlpha: false,
+      draw,
+      toCanvasImageSource: () => source,
+    } as unknown as import("mediabunny").VideoSample;
+
+    const bmp = await videoSampleToBitmap(sample, 1280, "medium");
+    expect(bmp.width).toBe(1280);
+    expect(bmp.height).toBe(720);
+    expect(canvases).toHaveLength(0);
+    expect(draw).not.toHaveBeenCalled();
+    expect(createBitmap).toHaveBeenCalledWith(source, {
+      resizeWidth: 1280,
+      resizeHeight: 720,
+      resizeQuality: "medium",
+    });
   });
 });

@@ -165,20 +165,3 @@ export function OverlayCard({
     </section>
   );
 }
-
-/** Clickable AI suggestion. */
-export function SuggestionButton({ text, onClick }: { text: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group flex w-full cursor-pointer items-start gap-2 rounded-lg border border-line-subtle bg-surface-1/80 px-3 py-2 text-left transition-colors duration-(--dur-1) hover:border-primary-line hover:bg-surface-3/70"
-    >
-      <span className="mt-px text-xs leading-snug text-ink-muted transition-colors group-hover:text-ink">
-        <span className="text-ink-faint">“</span>
-        {text}
-        <span className="text-ink-faint">”</span>
-      </span>
-    </button>
-  );
-}

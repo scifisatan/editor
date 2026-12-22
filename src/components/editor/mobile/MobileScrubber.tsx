@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { TimelineClip as ClipModel } from "@/lib/editor/model/types";
 import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
-import { findClosestFreeStartUs } from "@/lib/editor/timeline/TimelineOperations";
+import { findClosestFreeStartUs, resolveTrim } from "@/lib/editor/timeline/TimelineOperations";
 import { collectSnapPoints, resolveClipSnap, snapThresholdUs } from "@/lib/editor/timeline/TimelineSnapping";
 import { anchoredScrollLeft, timeAtViewportPx } from "@/lib/editor/timeline/TimelineViewport";
 import { ClipFilmstrip, GROUP_RANK, TRACK_THEME, WaveformCanvas, groupOf } from "../timeline/trackTheme";
@@ -109,6 +109,10 @@ export default function MobileScrubber() {
       pinchAnchor.current = timeAtViewportPx(midX, { scrollLeft: el.scrollLeft, pxPerUs: pxPerSec / 1e6 });
     };
     const onMove = (e: TouchEvent) => {
+      // `touch-action` is read when the finger lands, before the hold has
+      // lifted the clip, so the strip would claim this drag as a scroll and
+      // cancel the move.
+      if (moveDragRef.current) { if (e.cancelable) e.preventDefault(); return; }
       if (e.touches.length !== 2 || startSpread <= 0) return;
       e.preventDefault();
       setPinchPxPerSec(Math.min(600, Math.max(24, (startPx * spread(e.touches)) / startSpread)));
@@ -135,9 +139,9 @@ export default function MobileScrubber() {
       }
       setMoveDrag({ ...cur, previewStartUs: findClosestFreeStartUs(track.clips, next, cur.durationUs, cur.clipId) });
     };
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
       const cur = moveDragRef.current; setMoveDrag(null);
-      if (cur && cur.previewStartUs !== cur.origStartUs) useEditorStore.getState().moveClip(cur.clipId, cur.previewStartUs);
+      if (ev.type !== "pointercancel" && cur && cur.previewStartUs !== cur.origStartUs) useEditorStore.getState().moveClip(cur.clipId, cur.previewStartUs);
     };
     window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", onUp);
     return () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp); };
@@ -152,14 +156,19 @@ export default function MobileScrubber() {
     else if (clientX < sr.left + 40) sc.scrollLeft = Math.max(0, sc.scrollLeft - 10);
   };
 
+  const endRulerScrub = () => {
+    if (!isScrubbing.current) return;
+    isScrubbing.current = false;
+    playbackController.endScrub();
+  };
   const rulerHandlers = {
-    onPointerDown: (e: React.PointerEvent) => { if (durationUs <= 0) return; e.stopPropagation(); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); isScrubbing.current = true; scrubToX(e.clientX); },
+    onPointerDown: (e: React.PointerEvent) => { if (durationUs <= 0) return; e.stopPropagation(); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); isScrubbing.current = true; playbackController.beginScrub(); scrubToX(e.clientX); },
     onPointerMove: (e: React.PointerEvent) => { if (isScrubbing.current) scrubToX(e.clientX); },
-    onPointerUp: () => { isScrubbing.current = false; },
-    onPointerCancel: () => { isScrubbing.current = false; },
+    onPointerUp: endRulerScrub,
+    onPointerCancel: endRulerScrub,
   };
 
-  const beginTrim = (e: React.PointerEvent, clip: ClipModel, side: "start" | "end") => {
+  const beginTrim = (e: React.PointerEvent, clip: ClipModel, laneClips: ClipModel[], side: "start" | "end") => {
     e.stopPropagation(); e.preventDefault();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     const sx = e.clientX, oStart = clip.startUs, oDur = clip.durationUs;
@@ -167,21 +176,22 @@ export default function MobileScrubber() {
     const onMove = (ev: PointerEvent) => {
       const d = ((ev.clientX - sx) / pxPerSec) * 1e6;
       if (side === "start") {
-        const ns = Math.max(0, Math.min(oStart + oDur - 100_000, oStart + d));
-        setTrimPreview({ clipId: clip.id, startUs: ns, durationUs: oStart + oDur - ns });
-        playbackController.seekTo(ns);
+        const r = resolveTrim(laneClips, clip, { newStartUs: oStart + d });
+        setTrimPreview({ clipId: clip.id, ...r });
+        playbackController.seekTo(r.startUs);
       } else {
-        const nd = Math.max(100_000, oDur + d);
+        const nd = resolveTrim(laneClips, clip, { newDurationUs: oDur + d }).durationUs;
         setTrimPreview({ clipId: clip.id, startUs: oStart, durationUs: nd });
-        playbackController.seekTo(oStart + nd);
+        // One µs inside, so the preview shows the clip's last frame and not the gap after it.
+        playbackController.seekTo(oStart + nd - 1);
       }
     };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp);
       const p = trimPreviewRef.current; setTrimPreview(null);
-      if (p?.clipId === clip.id) trimClip(clip.id, side === "start" ? { newStartUs: p.startUs, newDurationUs: p.durationUs } : { newDurationUs: p.durationUs });
+      if (ev.type !== "pointercancel" && p?.clipId === clip.id) trimClip(clip.id, side === "start" ? { newStartUs: p.startUs, newDurationUs: p.durationUs } : { newDurationUs: p.durationUs });
     };
-    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", onUp);
   };
 
   const contentWidth = Math.max(durationSec * pxPerSec + 100, (viewportW || 320) + 60);
@@ -269,7 +279,7 @@ export default function MobileScrubber() {
                 {t.locked && <span className="pointer-events-none absolute left-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/60 text-ink-muted"><IconLock size={9} /></span>}
                 {t.type === "audio" && c.gain === 0 && <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-black/60 text-danger"><IconVolumeMute size={9} /></span>}
                 {selected && !t.locked && (["start", "end"] as const).map((side) => (
-                  <div key={side} onPointerDown={(e) => beginTrim(e, c, side)} style={{ touchAction: "none" }} className={cx("absolute inset-y-0 z-40 flex w-4 cursor-ew-resize items-center justify-center bg-primary shadow-sm", side === "start" ? "left-0 rounded-l-[4px]" : "right-0 rounded-r-[4px]")}>
+                  <div key={side} onPointerDown={(e) => beginTrim(e, c, t.clips, side)} style={{ touchAction: "none" }} className={cx("absolute inset-y-0 z-40 flex w-4 cursor-ew-resize items-center justify-center bg-primary shadow-sm", side === "start" ? "left-0 rounded-l-[4px]" : "right-0 rounded-r-[4px]")}>
                     <span className="h-3 w-0.5 rounded-full bg-white" />
                   </div>
                 ))}

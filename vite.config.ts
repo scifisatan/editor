@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { defineConfig } from "vite";
+import { defaultClientConditions, defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 const pkg = JSON.parse(
@@ -20,7 +20,16 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
   },
+  // Only the transcription worker imports this, so Vite would otherwise first
+  // meet it mid-session and reload the page to pre-bundle it: in dev, clicking
+  // "Generate captions" threw away whatever was open.
+  optimizeDeps: {
+    include: ["@huggingface/transformers"],
+  },
   resolve: {
+    // The ONNX runtime's wasm is an explicit asset of transcribe.worker.ts.
+    // Without this condition its bundle drags in a second, 27 MB copy.
+    conditions: ["onnxruntime-web-use-extern-wasm", ...defaultClientConditions],
     alias: {
       "@": new URL("./src", import.meta.url).pathname,
     },

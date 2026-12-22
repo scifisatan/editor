@@ -29,7 +29,11 @@ export interface TextStyle {
 
 export interface TextOverlayData { text: string; position: NormalizedPosition; style: TextStyle; animation?: TextAnimation; maxWidth?: number }
 export interface CaptionWord { text: string; startUs: number; endUs: number }
-export interface CaptionClipPayload { text: string; words: CaptionWord[] }
+export interface CaptionClipPayload {
+  text: string; words: CaptionWord[];
+  /** Placeholder text from a sample provider, not words from the user's audio. Cleared once edited. */
+  sample?: boolean;
+}
 
 export interface TimelineClip {
   id: string; startUs: number; durationUs: number;
@@ -54,4 +58,6 @@ export interface EditorProject {
   thumbnail?: string;
   canvas: CanvasConfig; aspectRatio: AspectRatioId; tracks: TimelineTrack[];
   mediaAssets: MediaAsset[]; captionStyleId: string; captionStyles: CaptionStyle[];
+  /** Track ID last used to generate captions (video or audio lane). */
+  captionSourceTrackId?: string;
 }

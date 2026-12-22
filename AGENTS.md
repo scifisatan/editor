@@ -36,7 +36,7 @@ Measured on this machine, warm:
 | Rung | Command | Time | Proves |
 |---|---|---|---|
 | 0 | `npx tsc --noEmit` | ~1.2s | types + module wiring |
-| 1 | `npm test` | ~0.9s (233 tests) | every invariant tiered `unit` |
+| 1 | `npm test` | ~1s (405 tests) | every invariant tiered `unit` |
 | 2 | `npm run lint` | ~0.4s | style + React purity rules |
 | 3 | `npm run build` | ~1.3s | worker bundling, tree-shaking, prod types |
 

@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { EditorProject } from "@/lib/editor/model/types";
 import { useEditorStore, getFileForAsset, exportServiceInstance } from "@/lib/stores/exportBridge";
 import type { ExportProgress } from "@/lib/media/export/ExportService";
-import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { countSampleCaptions, projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
 import { CANVAS_PRESETS } from "@/lib/editor/model/defaults";
 import { exportCancelled, exportCompleted, exportFailed, exportStarted, getProjectComplexity, type ExportStage } from "@/lib/telemetry";
 import { Button, ChoiceCard, Dialog, DialogDescription, DialogPopup, DialogTitle, Notice, SectionLabel, cx } from "@/components/ui";
@@ -36,10 +37,16 @@ export default function ExportDialog({ open, onOpenChange }: { open: boolean; on
   const [resolution, setResolution] = useState<"720" | "1080">("1080");
   const [fps, setFps] = useState<30 | 60>(30);
   const [quality, setQuality] = useState<"standard" | "high">("high");
-  const [phase, setPhase] = useState<"settings" | "running" | "done" | "error">("settings");
+  const [storedPhase, setPhase] = useState<"settings" | "running" | "done" | "error">("settings");
+  /** The exact project the finished file was rendered from. */
+  const [renderedFrom, setRenderedFrom] = useState<EditorProject | null>(null);
+  // This dialog stays mounted between openings. A finished render survives a
+  // close (it may have taken minutes), but only while it still matches the
+  // timeline — otherwise "Export complete" would hand out the old cut.
+  const phase = storedPhase === "done" && renderedFrom !== project ? "settings" : storedPhase;
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [formatLabel, setFormatLabel] = useState("");
-  const [resultUrl, setResultUrl] = useState<string | null>(null);
+  const [result, setResult] = useState<{ url: string; bytes: number } | null>(null);
   const [resultExt, setResultExt] = useState("mp4");
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +56,11 @@ export default function ExportDialog({ open, onOpenChange }: { open: boolean; on
   }, [baseDim, resolution]);
 
   useEffect(() => () => exportServiceInstance.terminate(), []);
+  // Each finished file is held in memory until its URL is revoked.
+  useEffect(() => {
+    if (!result) return;
+    return () => URL.revokeObjectURL(result.url);
+  }, [result]);
   useEffect(() => {
     useEditorStore.setState({ isExporting: phase === "running" });
     return () => useEditorStore.setState({ isExporting: false });
@@ -61,17 +73,18 @@ export default function ExportDialog({ open, onOpenChange }: { open: boolean; on
 
   const startExport = async () => {
     if (durationUs <= 0) { setError("Nothing to export — the timeline is empty."); setPhase("error"); return; }
-    setPhase("running"); setProgress(null);
+    setPhase("running"); setProgress(null); setFormatLabel(""); setResult(null);
     const t0 = performance.now();
     let stage: ExportStage = "preparing";
     exportStarted({ ...getProjectComplexity(project), width: dims.width, height: dims.height, fps, quality, timeline_duration_ms: Math.round(durationUs / 1000) });
     try {
       const files: Record<string, File> = {};
       for (const a of project.mediaAssets) { const f = getFileForAsset(a.id); if (f) files[a.id] = f; }
-      const result = await exportServiceInstance.run(project, files, { width: dims.width, height: dims.height, fps, quality }, (p) => { stage = p.phase; setProgress(p); }, setFormatLabel);
-      exportCompleted({ duration_ms: Math.round(performance.now() - t0), output_size_bytes: result.blob.size, format: result.mimeType, extension: result.extension });
-      setResultUrl(URL.createObjectURL(result.blob));
-      setResultExt(result.extension);
+      const output = await exportServiceInstance.run(project, files, { width: dims.width, height: dims.height, fps, quality }, (p) => { stage = p.phase; setProgress(p); }, setFormatLabel);
+      exportCompleted({ duration_ms: Math.round(performance.now() - t0), output_size_bytes: output.blob.size, format: output.mimeType, extension: output.extension });
+      setResult({ url: URL.createObjectURL(output.blob), bytes: output.blob.size });
+      setResultExt(output.extension);
+      setRenderedFrom(project);
       setPhase("done");
     } catch (err) {
       if ((err as Error).name === "ExportCancelledError") { exportCancelled(performance.now() - t0); setPhase("settings"); return; }
@@ -82,10 +95,13 @@ export default function ExportDialog({ open, onOpenChange }: { open: boolean; on
   };
 
   const ratio = progress ? Math.min(1, Math.max(0.02, progress.ratio)) : 0.02;
+  const sampleCaptions = countSampleCaptions(project);
+  const missingAssetIds = useEditorStore((s) => s.missingAssetIds);
+  const missingClips = project.tracks.reduce((n, t) => n + t.clips.filter((c) => c.assetId && missingAssetIds.includes(c.assetId)).length, 0);
   const titles = { settings: "Export video", running: "Rendering", done: "Export complete", error: "Export failed" };
 
   return (
-    <Dialog open={open} disablePointerDismissal={phase === "running"} onOpenChange={(next, details) => { if (!next && phase === "running") { details.cancel(); return; } onOpenChange(next); }}>
+    <Dialog open={open} disablePointerDismissal={phase === "running"} onOpenChange={(next, details) => { if (!next && phase === "running") { details.cancel(); return; } if (!next && storedPhase === "error") setPhase("settings"); onOpenChange(next); }}>
       <DialogPopup className="max-w-[440px]" showCloseButton={phase !== "running"}>
         <div className="p-5">
           <header className="mb-5 flex items-center gap-2.5">
@@ -116,6 +132,16 @@ export default function ExportDialog({ open, onOpenChange }: { open: boolean; on
                 <dt className="text-ink-faint">{durationSec.toFixed(1)}s · {totalFrames} frames</dt>
                 <dd className="font-mono tabular-nums text-ink-muted">≈ {estSize}</dd>
               </dl>
+              {missingClips > 0 && (
+                <Notice tone="danger" icon={<IconAlert size={13} />}>
+                  {missingClips === 1 ? "1 clip has" : `${missingClips} clips have`} no source file and will be blank and silent in this video. Import the file again to replace {missingClips === 1 ? "it" : "them"}.
+                </Notice>
+              )}
+              {sampleCaptions > 0 && (
+                <Notice tone="warn" icon={<IconAlert size={13} />}>
+                  {sampleCaptions === 1 ? "1 caption is" : `${sampleCaptions} captions are`} still placeholder text and will appear in this video.
+                </Notice>
+              )}
               <Button variant="primary" size="lg" block icon={<IconExport size={15} />} disabled={durationUs <= 0} onClick={() => void startExport()}>
                 {durationUs <= 0 ? "Timeline is empty" : "Export video"}
               </Button>
@@ -144,11 +170,12 @@ export default function ExportDialog({ open, onOpenChange }: { open: boolean; on
           {phase === "done" && (
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-lg border border-line bg-muted px-3 py-2.5 text-2xs">
-                <span className="text-ink-faint">Rendered with</span><span className="font-mono text-ink">{formatLabel}</span>
+                <span className="text-ink-faint">{result ? fmtBytes(result.bytes) : ""}</span><span className="font-mono text-ink">{formatLabel}</span>
               </div>
-              <Button variant="primary" size="lg" block icon={<IconDownload size={16} />} render={<a href={resultUrl ?? "#"} download={`${project.name.replace(/\s+/g, "-").toLowerCase()}.${resultExt}`} />}>
+              <Button variant="primary" size="lg" block icon={<IconDownload size={16} />} render={<a href={result?.url ?? "#"} download={`${project.name.replace(/\s+/g, "-").toLowerCase()}.${resultExt}`} />}>
                 Download .{resultExt.toUpperCase()}
               </Button>
+              <Button size="md" block onClick={() => setPhase("settings")}>Export with different settings</Button>
             </div>
           )}
 

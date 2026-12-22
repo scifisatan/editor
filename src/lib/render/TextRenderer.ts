@@ -9,6 +9,18 @@ import type { CaptionStyle, CaptionWord, TextOverlayData } from "../editor/model
 export type AnyCanvasCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 const DEFAULT_MAX_WIDTH_FRACTION = 0.86;
+const CAPTION_LINE_HEIGHT = 1.22;
+/** Captions never paint closer than this fraction of the height to an edge. */
+const CAPTION_EDGE_MARGIN = 0.04;
+
+/**
+ * Stroke widths, box padding and corner radii are authored in pixels of a
+ * 1080-short-side canvas. Font sizes are canvas fractions, so without this the
+ * same style drew a 1.5× heavier outline in a 720p export than at 1080p.
+ */
+function designPx(canvasW: number, canvasH: number): number {
+  return Math.min(canvasW, canvasH) / 1080;
+}
 
 interface MeasuredWord {
   text: string;
@@ -26,6 +38,7 @@ interface MeasuredLine {
 interface CachedLayout {
   lines: MeasuredLine[];
   maxLineWidth: number;
+  widestWord: number;
 }
 
 const MAX_LAYOUT_CACHE_PER_CTX = 256;
@@ -61,6 +74,7 @@ function getCachedLayout(
   let line: MeasuredWord[] = [];
   let lineWidth = 0;
   let maxLineWidth = 0;
+  let widestWord = 0;
 
   const pushLine = () => {
     if (line.length === 0) return;
@@ -78,6 +92,7 @@ function getCachedLayout(
   for (let i = 0; i < rawWords.length; i++) {
     const raw = rawWords[i];
     const w = ctx.measureText(raw).width;
+    if (w > widestWord) widestWord = w;
     if (line.length > 0 && lineWidth + w > maxWidthPx) {
       pushLine();
     }
@@ -86,13 +101,43 @@ function getCachedLayout(
   }
   pushLine();
 
-  const layout: CachedLayout = { lines, maxLineWidth };
+  const layout: CachedLayout = { lines, maxLineWidth, widestWord };
   if (cache.size >= MAX_LAYOUT_CACHE_PER_CTX) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) cache.delete(oldestKey);
   }
   cache.set(key, layout);
   return layout;
+}
+
+/**
+ * Lays a caption out at its authored size, shrinking only when it cannot fit:
+ * a single word wider than the text column, or a block taller than the frame.
+ * Leaves `ctx.font` set to the returned layout's font.
+ */
+function fitCaptionLayout(
+  ctx: AnyCanvasCtx,
+  family: string,
+  weight: number,
+  authoredSizePx: number,
+  text: string,
+  maxWidthPx: number,
+  maxHeightPx: number,
+): { layout: CachedLayout; fontSizePx: number } {
+  let fontSizePx = authoredSizePx;
+  for (let attempt = 0; ; attempt++) {
+    const font = fontString(family, weight, fontSizePx);
+    ctx.font = font;
+    const layout = getCachedLayout(ctx, font, text, maxWidthPx);
+    const blockHeight = layout.lines.length * fontSizePx * CAPTION_LINE_HEIGHT;
+    const widthRatio = layout.widestWord > 0 ? maxWidthPx / layout.widestWord : 1;
+    // Smaller text also wraps into fewer lines, so height falls roughly with
+    // the square of the size; the loop corrects the estimate.
+    const heightRatio = blockHeight > 0 ? Math.sqrt(maxHeightPx / blockHeight) : 1;
+    const ratio = Math.min(widthRatio, heightRatio);
+    if (ratio >= 1 || attempt >= 6 || fontSizePx <= 8) return { layout, fontSizePx };
+    fontSizePx = Math.max(8, fontSizePx * ratio * 0.99);
+  }
 }
 
 function roundRect(
@@ -143,35 +188,45 @@ export function drawCaption(
   style: CaptionStyle,
   opts: CaptionRenderOptions,
 ): void {
-  const fontSizePx = Math.max(8, style.fontSize * canvasH);
-  const fontWeight = style.fontWeight ?? 700;
-  const font = fontString(style.fontFamily, fontWeight, fontSizePx);
+  const px = designPx(canvasW, canvasH);
   ctx.save();
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
-  ctx.font = font;
 
   const transformedText = transform(text, style.textTransform);
   const maxWidthPx = canvasW * DEFAULT_MAX_WIDTH_FRACTION;
-  const { lines, maxLineWidth } = getCachedLayout(ctx, font, transformedText, maxWidthPx);
+  const padX = style.backgroundColor ? (style.backgroundPadding?.x ?? (style.backgroundCornerRadius ? 24 : 0)) * px : 0;
+  const padY = style.backgroundColor ? (style.backgroundPadding?.y ?? (style.backgroundCornerRadius ? 14 : 0)) * px : 0;
+  const edge = canvasH * CAPTION_EDGE_MARGIN + padY;
+  const { layout, fontSizePx } = fitCaptionLayout(
+    ctx,
+    style.fontFamily,
+    style.fontWeight ?? 700,
+    Math.max(8, style.fontSize * canvasH),
+    transformedText,
+    maxWidthPx,
+    canvasH - edge * 2,
+  );
+  const { lines, maxLineWidth } = layout;
   if (lines.length === 0) {
     ctx.restore();
     return;
   }
 
-  const lineHeight = fontSizePx * 1.22;
+  const lineHeight = fontSizePx * CAPTION_LINE_HEIGHT;
   const totalHeight = lines.length * lineHeight;
   const centerY = canvasH * (opts.positionY ?? 0.85);
-  const top = centerY - totalHeight / 2;
+  // The anchor is where the block WANTS to be centred. A long caption at the
+  // lower third would otherwise push its last lines off the frame, so the
+  // block slides back inside.
+  const top = Math.max(edge, Math.min(centerY - totalHeight / 2, canvasH - edge - totalHeight));
 
   // Background box behind everything ("Box" style).
   if (style.backgroundColor) {
-    const padX = style.backgroundPadding?.x ?? (style.backgroundCornerRadius ? 24 : 0);
-    const padY = style.backgroundPadding?.y ?? (style.backgroundCornerRadius ? 14 : 0);
     const boxW = maxLineWidth + padX * 2;
     const boxH = totalHeight + padY * 2;
     ctx.fillStyle = style.backgroundColor;
-    roundRect(ctx, canvasW / 2 - boxW / 2, top - padY, boxW, boxH, style.backgroundCornerRadius ?? 0);
+    roundRect(ctx, canvasW / 2 - boxW / 2, top - padY, boxW, boxH, (style.backgroundCornerRadius ?? 0) * px);
     ctx.fill();
   }
 
@@ -188,7 +243,7 @@ export function drawCaption(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   if (hasStroke) {
-    ctx.lineWidth = style.strokeWidth!;
+    ctx.lineWidth = style.strokeWidth! * px;
     ctx.strokeStyle = style.strokeColor!;
     ctx.lineJoin = "round";
   }
@@ -253,6 +308,7 @@ export function drawTextOverlay(
 ): void {
   const fontSizePx = Math.max(8, overlay.style.fontSize * canvasH);
   const font = fontString(overlay.style.fontFamily, overlay.style.fontWeight, fontSizePx);
+  const px = designPx(canvasW, canvasH);
   ctx.save();
 
   // Entrance animation (first 350ms).
@@ -293,18 +349,18 @@ export function drawTextOverlay(
   const totalH = lines.length * lineHeight;
 
   if (overlay.style.backgroundColor) {
-    const padX = 26;
-    const padY = 14;
+    const padX = 26 * px;
+    const padY = 14 * px;
     const boxW = maxLineWidth + padX * 2;
     ctx.fillStyle = overlay.style.backgroundColor;
-    roundRect(ctx, -boxW / 2, -totalH / 2 - padY, boxW, totalH + padY * 2, 16);
+    roundRect(ctx, -boxW / 2, -totalH / 2 - padY, boxW, totalH + padY * 2, 16 * px);
     ctx.fill();
   }
 
   const hasStroke = !!(overlay.style.strokeColor && overlay.style.strokeWidth);
   ctx.textAlign = "left";
   if (hasStroke) {
-    ctx.lineWidth = overlay.style.strokeWidth!;
+    ctx.lineWidth = overlay.style.strokeWidth! * px;
     ctx.strokeStyle = overlay.style.strokeColor!;
     ctx.lineJoin = "round";
   }

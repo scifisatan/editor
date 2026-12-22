@@ -102,6 +102,55 @@ describe("drawCaption — layout", () => {
   });
 });
 
+describe("drawCaption — stays readable at any length (INV-CAPTION-004)", () => {
+  const translates = (calls: ReturnType<typeof makeFakeCtx>["calls"]) =>
+    calls.filter((c) => c.op === "translate").map((c) => c.args as [number, number]);
+  const fontPx = (calls: ReturnType<typeof makeFakeCtx>["calls"]) =>
+    Number(/([\d.]+)px/.exec(calls.find((c) => c.op === "fillText")!.font)![1]);
+
+  it("a long caption near the bottom slides up instead of losing its last line", () => {
+    const { ctx, calls } = makeFakeCtx();
+    const text = Array.from({ length: 40 }, (_, i) => `word${i}aaaa`).join(" ");
+    drawCaption(ctx, W, H, text, undefined, baseStyle, { localTimeUs: 1e6, positionY: 0.95 });
+    const lowest = Math.max(...translates(calls).map(([, y]) => y));
+    expect(lowest + 25).toBeLessThanOrEqual(H);
+    expect(fontPx(calls)).toBe(50);
+  });
+
+  it("a short caption stays exactly where its style puts it", () => {
+    const { ctx, calls } = makeFakeCtx();
+    drawCaption(ctx, W, H, "hello", undefined, baseStyle, { localTimeUs: 1e6, positionY: 0.7 });
+    expect(translates(calls)[0][1]).toBeCloseTo(700, 0);
+  });
+
+  it("a word wider than the column shrinks instead of running off both sides", () => {
+    const { ctx, calls } = makeFakeCtx();
+    // Width must follow the font here, or shrinking could never help.
+    (ctx as unknown as { measureText: (t: string) => { width: number } }).measureText = (t) => ({
+      width: t.length * Number(/([\d.]+)px/.exec(ctx.font)![1]) * 0.6,
+    });
+    drawCaption(ctx, W, H, "supercalifragilisticexpialidocious", undefined, baseStyle, { localTimeUs: 1e6 });
+    const size = fontPx(calls);
+    expect(size).toBeLessThan(50);
+    expect(34 * size * 0.6).toBeLessThanOrEqual(W * 0.86);
+  });
+});
+
+describe("outlines keep their proportion at every resolution (INV-RENDER-007)", () => {
+  const lineWidthAt = (short: number, draw: (ctx: AnyCanvasCtx, w: number, h: number) => void) => {
+    const { ctx } = makeFakeCtx();
+    draw(ctx, short, (short * 16) / 9);
+    return ctx.lineWidth;
+  };
+
+  it("a 720p caption outline is two thirds of the 1080p one", () => {
+    const draw = (ctx: AnyCanvasCtx, w: number, h: number) =>
+      drawCaption(ctx, w, h, "hello", undefined, { ...baseStyle, strokeColor: "#000", strokeWidth: 9 }, { localTimeUs: 1e6 });
+    expect(lineWidthAt(1080, draw)).toBeCloseTo(9);
+    expect(lineWidthAt(720, draw)).toBeCloseTo(6);
+  });
+});
+
 describe("drawCaption — word highlighting", () => {
   const words: CaptionWord[] = [
     { text: "one", startUs: 0, endUs: 1e6 },

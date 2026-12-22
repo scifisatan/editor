@@ -198,8 +198,10 @@ export default function VideoPreview() {
        * makes a late update read as smooth. Perceived latency is governed by
        * what you show while waiting, not by the length of the wait.
        */
+      // A file that is gone will never resolve, so it isn't worth waiting for.
+      const { missingAssetIds } = useEditorStore.getState();
       const mediaClips = getActiveClips(project, timeUs, ["video"]).filter(
-        (a) => a.clip.assetId,
+        (a) => a.clip.assetId && !missingAssetIds.includes(a.clip.assetId),
       );
       let ready = 0;
       for (const a of mediaClips) {
@@ -420,7 +422,7 @@ export default function VideoPreview() {
         className="relative flex min-h-0 w-full flex-1 items-center justify-center"
       >
         <div
-          className="group/stage relative overflow-hidden rounded-lg bg-black shadow-e3 ring-1 ring-inset ring-line"
+          className="group/stage stage-canvas relative overflow-hidden rounded-[4px] bg-black"
           style={
             stage
               ? { width: stage.width, height: stage.height }
@@ -456,7 +458,7 @@ export default function VideoPreview() {
                 "absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center transition-colors duration-(--dur-1)",
                 stageDragging
                   ? "bg-primary-soft/45 ring-2 ring-inset ring-primary"
-                  : "bg-gradient-to-b from-surface-1/40 to-bg-sunken/80",
+                  : "bg-gradient-to-b from-surface-1/40 to-sunken/80",
               )}
             >
               <input
@@ -505,7 +507,7 @@ export default function VideoPreview() {
 
           {/* Resolution badge */}
           <span className="pointer-events-none absolute left-2 top-2 rounded-[5px] bg-black/55 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-white/80 opacity-0 backdrop-blur-xs transition-opacity duration-200 group-hover/stage:opacity-100">
-            {project.canvas.width}×{project.canvas.height}
+            {project.aspectRatio} · {project.canvas.width}×{project.canvas.height}
           </span>
 
           {/* Mobile floating timecode */}

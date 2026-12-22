@@ -6,7 +6,7 @@ import { selectionWorkspace } from "@/lib/stores/workspace";
 import TimelineRuler from "./TimelineRuler";
 import TimelineTrackRow from "./TimelineTrackRow";
 import TimelinePlayhead from "./TimelinePlayhead";
-import { projectDurationUs, findClip } from "@/lib/editor/timeline/TimelineEngine";
+import { projectDurationUs, findClip, trackHasCaptionableAudio } from "@/lib/editor/timeline/TimelineEngine";
 import { canMergeCaptions, canSplitAt } from "@/lib/editor/timeline/TimelineOperations";
 import { ZOOM_MAX_PX_PER_SEC, ZOOM_MIN_PX_PER_SEC, anchoredScrollLeft, fitZoom, timeAtViewportPx } from "@/lib/editor/timeline/TimelineViewport";
 import { formatTimecode } from "@/lib/editor/model/defaults";
@@ -14,18 +14,18 @@ import { TOOLBAR_ITEMS, resolveSelectionKind } from "./toolbarConfig";
 import { GUTTER_WIDTH, GROUP_RANK, RULER_HEIGHT, TRACK_HEIGHTS, TRACK_THEME, groupOf, laneHeight } from "./trackTheme";
 import {
   Button, ContextMenu, ContextMenuItem, ContextMenuPopup, ContextMenuShortcut, ContextMenuTrigger,
-  IconButton, Kbd, Popover, PopoverPopup, PopoverTitle, PopoverTrigger, Slider, Tooltip, cx,
+  IconButton, Kbd, Menu, MenuItem, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTitle, PopoverTrigger, Slider, Tooltip, cx,
 } from "@/components/ui";
 import {
   IconArrowDown, IconArrowUp, IconCaptions, IconCopy, IconEye, IconEyeOff, IconKeyboard, IconLock,
-  IconLockOpen, IconMagnet, IconMinus, IconPlus, IconScissors, IconTrash, IconTrimLeft, IconTrimRight, IconType, IconVolume, IconVolumeMute,
+  IconLockOpen, IconMagnet, IconMinus, IconMore, IconPlus, IconScissors, IconSpinner, IconTrash, IconTrimLeft, IconTrimRight, IconType, IconVolume, IconVolumeMute,
 } from "@/components/icons";
 
 const SHORTCUTS: Array<{ title: string; items: Array<[string[], string]> }> = [
   { title: "Playback", items: [[["Space", "K"], "Play / pause"], [["J", "L"], "Back / forward 1s"], [["←", "→"], "Step one frame"], [["⇧←", "⇧→"], "Step one second"], [["Home", "End"], "Jump to start / end"]] },
   { title: "Editing", items: [[["S"], "Split at playhead"], [["Q"], "Trim to left of playhead"], [["W"], "Trim to right of playhead"], [["Del"], "Delete selection"], [["N"], "Toggle snapping"], [["⌥ drag"], "Bypass snapping"]] },
   { title: "Clipboard", items: [[["⌘C"], "Copy selection"], [["⌘X"], "Cut selection"], [["⌘V"], "Paste at playhead"], [["⌘D"], "Duplicate selection"]] },
-  { title: "Selection & view", items: [[["⌘A"], "Select all clips"], [["Esc"], "Clear selection"], [["−", "="], "Zoom out / in"], [["⌘B"], "Toggle media panel"], [["⌘I"], "Toggle inspector"], [["⌘Z"], "Undo"], [["⇧⌘Z"], "Redo"]] },
+  { title: "Selection & view", items: [[["⌘A"], "Select all clips"], [["Esc"], "Clear selection"], [["−", "="], "Zoom out / in"], [["⌘B"], "Toggle media panel"], [["⌘I"], "Toggle inspector"], [["⌘S"], "Save now"], [["⌘Z"], "Undo"], [["⇧⌘Z"], "Redo"]] },
 ];
 
 export default function Timeline({ height, expanded = false, onToggleExpand }: { height: number; expanded?: boolean; onToggleExpand?: () => void }) {
@@ -322,25 +322,45 @@ function TrackGutterRow({
   const theme = TRACK_THEME[track.type];
   const group = groupOf(track.type);
   const collapsed = useEditorStore((s) => s.collapsedTrackIds.includes(track.id));
+  const generatingCaptions = useEditorStore((s) => s.generatingCaptions);
+  const isGeneratingThis = useEditorStore((s) => s.generatingCaptionTrackId === track.id);
+  const canCaption = useEditorStore((s) => trackHasCaptionableAudio(track, s.project.mediaAssets));
+  const isCaptionSource = useEditorStore(
+    (s) => s.project.captionSourceTrackId === track.id && s.project.tracks.some((t) => t.type === "caption" && t.clips.length > 0),
+  );
   const [renaming, setRenaming] = useState(false);
   const empty = !track.clips.length;
   const st = useEditorStore.getState;
 
-  const controls: Array<{ label: string; icon: React.ReactNode; active?: boolean; danger?: boolean; disabled?: boolean; onClick: () => void }> = [
+  const controls: Array<{ label: string; icon: React.ReactNode; active?: boolean; disabled?: boolean; onClick: () => void }> = [
+    ...(canCaption ? [{
+      label: isGeneratingThis
+        ? "Stop generating captions"
+        : track.muted
+        ? `Unmute ${track.name} to add captions`
+        : isCaptionSource
+          ? `Replace captions using ${track.name}`
+          : `Generate captions from ${track.name}`,
+      active: isCaptionSource,
+      disabled: !isGeneratingThis && (generatingCaptions || !!track.muted),
+      icon: isGeneratingThis ? <IconSpinner size={11} /> : <IconCaptions size={11} />,
+      onClick: () => { if (isGeneratingThis) st().cancelCaptions(); else void st().generateCaptions({ trackId: track.id }); },
+    }] : []),
     ...(group !== "graphics" ? [{ label: track.muted ? "Unmute track" : "Mute track", active: !!track.muted, icon: track.muted ? <IconVolumeMute size={11} /> : <IconVolume size={11} />, onClick: () => st().toggleTrackMuted(track.id) }] : []),
     ...(group !== "audio" ? [{ label: track.hidden ? "Show track" : "Hide track", active: !!track.hidden, icon: track.hidden ? <IconEyeOff size={11} /> : <IconEye size={11} />, onClick: () => st().toggleTrackHidden(track.id) }] : []),
     { label: track.locked ? "Unlock track" : "Lock track", active: !!track.locked, icon: track.locked ? <IconLock size={11} /> : <IconLockOpen size={11} />, onClick: () => st().toggleTrackLocked(track.id) },
-    { label: "Raise layer", disabled: !canRaise, icon: <IconArrowUp size={11} />, onClick: () => st().moveTrackLayer(track.id, -1) },
-    { label: "Lower layer", disabled: !canLower, icon: <IconArrowDown size={11} />, onClick: () => st().moveTrackLayer(track.id, 1) },
-    { label: "Remove track", danger: true, disabled: totalTracks <= 1, icon: <IconTrash size={11} />, onClick: () => st().removeTimelineTrack(track.id) },
   ];
+  // The buttons and the name share the row, so on hover the name gives up exactly
+  // the width they take. Laid over it, they were drawn on top of the letters.
+  const nameRoomPx = GUTTER_WIDTH - (controls.length + 1) * 20 - 34;
 
   return (
     <div
       className={cx("group/gutter sticky left-0 z-20 flex shrink-0 items-center gap-1.5 border-r border-b border-line-subtle bg-surface-1 pl-2 pr-1.5 transition-opacity", (track.hidden || empty) && "opacity-60")}
-      style={{ height: laneHeight(track.type, { main: isMain, collapsed }), width: GUTTER_WIDTH }}
+      style={{ height: laneHeight(track.type, { main: isMain, collapsed }), width: GUTTER_WIDTH, "--name-room": `${nameRoomPx}px` } as React.CSSProperties}
       data-gutter-track-id={track.id}
-      onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("[data-lane-name]")) st().toggleTrackCollapsed(track.id); }}
+      // Quick clicks on a button, or in the menu (a portal), are not a double-click on the lane.
+      onDoubleClick={(e) => { const el = e.target as HTMLElement; if (e.currentTarget.contains(el) && !el.closest("[data-lane-name], button")) st().toggleTrackCollapsed(track.id); }}
       title={collapsed ? "Double-click to expand this lane" : undefined}
     >
       <span style={{ color: theme.color }} className="shrink-0">{theme.icon}</span>
@@ -352,23 +372,43 @@ function TrackGutterRow({
           className="min-w-0 flex-1 rounded-[4px] bg-surface-3 px-1 py-0.5 text-[11px] text-ink outline-none ring-1 ring-primary"
         />
       ) : (
-        <span data-lane-name className={cx("min-w-0 flex-1 cursor-text truncate text-[11px]", isMain ? "font-semibold text-ink" : "font-medium text-ink-muted")} title={`${isMain ? "Main video · " : ""}${track.name} — double-click to rename`} onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>
+        <span data-lane-name className={cx("min-w-0 flex-1 cursor-text truncate text-[11px]", isMain ? "font-semibold text-ink" : "font-medium text-ink-muted", !collapsed && "group-hover/gutter:max-w-(--name-room) group-focus-within/gutter:max-w-(--name-room) group-has-data-popup-open/gutter:max-w-(--name-room)")} title={`${isMain ? "Main video · " : ""}${track.name} — double-click to rename`} onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>
           {track.name}
         </span>
       )}
-      <span className={cx("flex shrink-0 items-center gap-1 text-ink-faint transition-opacity group-hover/gutter:opacity-0 group-focus-within/gutter:opacity-0", collapsed && "hidden")}>
+      <span className={cx("ml-auto flex shrink-0 items-center gap-1 text-ink-faint transition-opacity group-hover/gutter:opacity-0 group-focus-within/gutter:opacity-0 group-has-data-popup-open/gutter:opacity-0", collapsed && "hidden")}>
+        {isGeneratingThis ? (
+          <IconSpinner size={11} className="text-track-caption" />
+        ) : isCaptionSource ? (
+          <Tooltip label={`Caption source (${track.name})`} side="top">
+            <span className="text-track-caption"><IconCaptions size={11} /></span>
+          </Tooltip>
+        ) : null}
         {track.muted && <Tooltip label="Muted" side="top"><span><IconVolumeMute size={11} /></span></Tooltip>}
         {track.hidden && <Tooltip label="Hidden" side="top"><span><IconEyeOff size={11} /></span></Tooltip>}
         {track.locked && <Tooltip label="Locked" side="top"><span><IconLock size={11} /></span></Tooltip>}
         {empty ? <span className="text-[10px] italic">empty</span> : <span className="font-mono text-[10px] tabular-nums">{track.clips.length}</span>}
       </span>
-      <span className={cx("pointer-events-none absolute inset-y-0 right-0 flex items-center gap-px bg-gradient-to-r from-transparent via-surface-1 to-surface-1 pl-6 pr-1.5 opacity-0 transition-opacity group-hover/gutter:pointer-events-auto group-hover/gutter:opacity-100 group-focus-within/gutter:pointer-events-auto group-focus-within/gutter:opacity-100", collapsed && "hidden")}>
+      <span className={cx("pointer-events-none absolute inset-y-0 right-0 flex items-center gap-px pr-1.5 opacity-0 transition-opacity group-hover/gutter:pointer-events-auto group-hover/gutter:opacity-100 group-focus-within/gutter:pointer-events-auto group-focus-within/gutter:opacity-100 group-has-data-popup-open/gutter:pointer-events-auto group-has-data-popup-open/gutter:opacity-100", collapsed && "hidden")}>
         {controls.map((c) => (
           <button key={c.label} type="button" title={c.label} aria-label={c.label} aria-pressed={c.active} disabled={c.disabled} onClick={c.onClick}
-            className={cx("flex h-[19px] w-[19px] cursor-pointer items-center justify-center rounded-[5px] text-ink-faint transition-colors hover:bg-surface-3 disabled:pointer-events-none disabled:opacity-30", c.danger ? "hover:text-danger" : "hover:text-ink", c.active && "text-primary")}>
+            className={cx("flex h-[19px] w-[19px] cursor-pointer items-center justify-center rounded-[5px] text-ink-faint transition-colors hover:bg-surface-3 hover:text-ink disabled:pointer-events-none disabled:opacity-30", c.active && "text-primary")}>
             {c.icon}
           </button>
         ))}
+        <Menu>
+          <MenuTrigger
+            aria-label={`More actions for ${track.name}`} title="More"
+            className="flex h-[19px] w-[19px] cursor-pointer items-center justify-center rounded-[5px] text-ink-faint transition-colors hover:bg-surface-3 hover:text-ink data-popup-open:bg-surface-3 data-popup-open:text-ink"
+          >
+            <IconMore size={13} />
+          </MenuTrigger>
+          <MenuPopup align="start">
+            <MenuItem disabled={!canRaise} onClick={() => st().moveTrackLayer(track.id, -1)}><IconArrowUp size={14} />Raise layer</MenuItem>
+            <MenuItem disabled={!canLower} onClick={() => st().moveTrackLayer(track.id, 1)}><IconArrowDown size={14} />Lower layer</MenuItem>
+            <MenuItem variant="destructive" disabled={totalTracks <= 1} onClick={() => st().removeTimelineTrack(track.id)}><IconTrash size={14} />Remove track</MenuItem>
+          </MenuPopup>
+        </Menu>
       </span>
     </div>
   );

@@ -11,18 +11,29 @@ export class ExportCancelledError extends Error {
 
 export class ExportService {
   private worker: Worker | null = null;
+  /** Lives for one run. Covers the audio mix, which happens before the worker
+   *  exists — cancelling then had nothing to post to and was ignored. */
+  private job: AbortController | null = null;
 
   async run(
     project: EditorProject, files: Record<string, File>, settings: ExportSettings,
     onProgress: (p: ExportProgress) => void, onFormat: (label: string) => void,
   ): Promise<ExportResult> {
     this.terminate();
+    const job = new AbortController();
+    this.job = job;
+    const aborted = new Promise<never>((_, reject) => {
+      job.signal.addEventListener("abort", () => reject(new ExportCancelledError()), { once: true });
+    });
+    // Aborting after the race has settled is normal, not an unhandled error.
+    aborted.catch(() => {});
+
     onProgress({ phase: "preparing", ratio: 0 });
-    const audio = await prepareTimelineAudio(project, files);
+    const audio = await Promise.race([prepareTimelineAudio(project, files), aborted]);
     const worker = new Worker(new URL("../../workers/export.worker.ts", import.meta.url), { type: "module" });
     this.worker = worker;
 
-    return new Promise<ExportResult>((resolve, reject) => {
+    const rendered = new Promise<ExportResult>((resolve, reject) => {
       const cleanup = () => {
         worker.removeEventListener("message", onMessage);
         worker.removeEventListener("error", onError);
@@ -44,8 +55,18 @@ export class ExportService {
       worker.addEventListener("error", onError);
       worker.postMessage({ type: "export", project, files, settings, audio }, audio ? [audio.data.buffer] : []);
     });
+    return Promise.race([rendered, aborted]);
   }
 
-  cancel(): void { this.worker?.postMessage({ type: "cancel" }); }
-  terminate(): void { this.worker?.terminate(); this.worker = null; }
+  /** The worker winds down cooperatively so the encoder is released cleanly. */
+  cancel(): void {
+    if (this.worker) this.worker.postMessage({ type: "cancel" });
+    else this.job?.abort();
+  }
+  terminate(): void {
+    this.job?.abort();
+    this.job = null;
+    this.worker?.terminate();
+    this.worker = null;
+  }
 }

@@ -9,6 +9,7 @@ import type { MediaAsset } from "@/lib/editor/model/types";
 import { formatTimecode } from "@/lib/editor/model/defaults";
 import { Button, IconButton, cx } from "@/components/ui";
 import {
+  IconAlert,
   IconCheck,
   IconImage,
   IconMusic,
@@ -47,6 +48,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: PanelMode }) {
   const removeAsset = useEditorStore((s) => s.removeAsset);
   const filmstrips = useEditorStore((s) => s.filmstrips);
   const importQueue = useEditorStore((s) => s.importQueue);
+  const missingAssetIds = useEditorStore((s) => s.missingAssetIds);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [visualFilter, setVisualFilter] = useState<VisualFilter>("all");
@@ -308,6 +310,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: PanelMode }) {
                       </p>
                       <p className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-ink-faint">
                         <span>{formatTimecode(asset.metadata.durationUs, false)}</span>
+                        {missingAssetIds.includes(asset.id) && <span className="text-danger">File missing</span>}
                         {used && (
                           <span className="inline-flex items-center gap-0.5 text-success">
                             <IconCheck size={10} /> In timeline
@@ -329,7 +332,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: PanelMode }) {
                       size="sm"
                       onClick={() => removeAsset(asset.id)}
                       tooltipSide="left"
-                      className="h-6 w-6 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-danger"
+                      className="h-6 w-6 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:text-danger"
                     />
                   </div>
                 );
@@ -358,6 +361,7 @@ export default function MediaPanel({ mode = "media" }: { mode?: PanelMode }) {
                   asset={asset}
                   thumb={filmstrips[asset.id]?.[0]}
                   used={usedAssetIds.has(asset.id)}
+                  missing={missingAssetIds.includes(asset.id)}
                   actions={actionsForVisual(asset)}
                   onRemove={() => removeAsset(asset.id)}
                 />
@@ -379,12 +383,14 @@ function VisualAssetTile({
   asset,
   thumb,
   used,
+  missing,
   actions,
   onRemove,
 }: {
   asset: MediaAsset;
   thumb?: string;
   used: boolean;
+  missing: boolean;
   actions: PlaceAction[];
   onRemove: () => void;
 }) {
@@ -426,7 +432,12 @@ function VisualAssetTile({
           title={`${actions[0].describe} (or drag onto timeline)`}
           className="relative block h-full w-full cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
         >
-          {thumb ? (
+          {missing ? (
+            <span className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center text-[11px] font-medium leading-snug text-danger">
+              <IconAlert size={18} />
+              File missing
+            </span>
+          ) : thumb ? (
             <img
               src={thumb}
               alt=""
@@ -469,7 +480,7 @@ function VisualAssetTile({
         </button>
 
         {/* Destructive remove — hover-only in top-right corner */}
-        <span className="absolute right-1.5 top-1.5 opacity-0 transition-opacity duration-(--dur-1) group-hover/tile:opacity-100 group-focus-within/tile:opacity-100">
+        <span className="absolute right-1.5 top-1.5 opacity-0 transition-opacity duration-(--dur-1) group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:opacity-100">
           <IconButton
             label={`Remove ${asset.name} from project`}
             icon={<IconTrash size={12} />}

@@ -45,6 +45,20 @@ export function isTextEntry(el: FocusTarget | null): boolean {
   return tag === "INPUT" && TEXT_ENTRY_TYPES.has((el.type ?? "text").toLowerCase());
 }
 
+/**
+ * Keys whose plain shortcut also works with ⌘/Ctrl held. Everything else needs
+ * the modifier up: ⌘S used to fall through to "s" and split the clip, and ⌘+ /
+ * ⌘− zoomed the timeline instead of the page.
+ */
+const MODIFIER_TOLERANT_KEYS = new Set([
+  "ArrowLeft", "ArrowRight", "Home", "End", "Delete", "Backspace",
+]);
+
+/** True when a ⌘/Ctrl chord may still trigger the key's plain shortcut. */
+export function chordKeepsPlainShortcut(key: string): boolean {
+  return MODIFIER_TOLERANT_KEYS.has(key);
+}
+
 /** True when the focused element should receive this key instead of the editor. */
 export function fieldOwnsKey(el: FocusTarget | null, e: KeyLike): boolean {
   if (!el) return false;
