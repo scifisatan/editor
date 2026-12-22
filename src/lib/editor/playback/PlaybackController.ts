@@ -68,6 +68,9 @@ export class PlaybackController {
           this.anchorPlayheadUs = 0;
           const wrapAudio = this.host.getAudioClockUs?.() ?? null;
           if (wrapAudio !== null) this.anchorAudioUs = wrapAudio;
+          // Sources are scheduled once per pass; without this only the first
+          // pass had sound. → INV-AUDIO-004
+          this.host.onSeek?.(0);
           this.rafId = requestAnimationFrame(tick);
           return;
         }

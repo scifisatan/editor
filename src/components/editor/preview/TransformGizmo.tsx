@@ -32,9 +32,10 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
   const schedule = (fn: () => void) => { cancelAnimationFrame(rafRef.current); rafRef.current = requestAnimationFrame(fn); };
   const trackPointer = (onMove: (ev: PointerEvent) => void) => {
     setDragging(true);
-    const up = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", up); setDragging(false); };
+    const up = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); setDragging(false); };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   const beginMove = (e: React.PointerEvent) => {
@@ -78,7 +79,7 @@ export default function TransformGizmo({ stage }: { stage: StageSize | null }) {
   return (
     <div className="pointer-events-none absolute inset-0">
       <div
-        className={cx("pointer-events-auto absolute cursor-move", dragging && "cursor-grabbing")}
+        className={cx("pointer-events-auto absolute cursor-move touch-none", dragging && "cursor-grabbing")}
         style={{ left: gizmo.left, top: gizmo.top, width: gizmo.width, height: gizmo.height, transform: `rotate(${gizmo.rotation}deg)`, boxShadow: "0 0 0 1.5px var(--cobalt), 0 0 0 1px rgba(0,0,0,0.6)", borderRadius: 2 }}
         onPointerDown={beginMove}
         data-testid="transform-gizmo"

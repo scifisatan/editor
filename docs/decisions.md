@@ -45,14 +45,14 @@ and codec availability is a *runtime* question — hence the probe-and-fall-back
 strategy in `INV-EXPORT-001`.
 
 ### D-004 · Provider-shaped AI with deterministic local mocks
-**Status:** active
+**Status:** active for hooks/CTAs; captions superseded by D-012
 
-`editor/ai/transcription.ts` and `content.ts` are interfaces satisfied by
-browser-local deterministic generators. This keeps captions and hooks testable,
-offline, and free, and lets a real provider swap in behind the same interface.
+`editor/ai/content.ts` is an interface satisfied by a browser-local
+deterministic generator. `transcription.ts` has the same shape, with real
+speech-to-text behind it.
 
-**Consequence for agents:** AI features are fully exercisable in unit tests —
-there is no network to stub.
+**Consequence for agents:** AI features are fully exercisable in unit tests.
+Mock `@/lib/editor/ai/whisperProvider`; there is no network to stub.
 
 ### D-005 · Registries over conditionals
 **Status:** active
@@ -156,6 +156,27 @@ worker scope, and still stall whenever decode itself is main-thread bound.
 Keeping compositing on the main-thread canvas at stage resolution (4–9× fewer
 pixels per layer) while moving demux/decode/resize/lookahead-prefetch off the
 main thread eliminates the dominant bottleneck with zero WYSIWYG risk.
+
+### D-012 · Captions come from Whisper, in the browser, on the CPU (2026-12-22)
+**Status:** active · **Invariants:** `INV-CAPTION-006`, `INV-CAPTION-007`
+
+`transcribe.worker.ts` runs `whisper-base_timestamped` (multilingual, int8)
+through `@huggingface/transformers`. A cloud service would be more accurate and
+need no download, but it means a server, a bill per minute, and uploading
+people's unpublished video. The price is a one-time ~80 MB model download plus a
+14 MB runtime, both cached.
+
+- **WASM, not WebGPU.** Measured on an Apple-silicon Mac: ~2.5 s per 30 s window,
+  words within ~0.1 s of the true onset. WebGPU needs a runtime twice the size,
+  and word timestamps on it have a history of bugs. Slower machines are unmeasured.
+- **Clips are packed into shared windows.** Whisper pays for 30 s however little
+  it hears, so 25 jump cuts cost 15 s instead of a minute.
+- **The library version is exact, and the runtime is its own copy.** The worker
+  works around two of its internals (see S-015). Do not add `onnxruntime-web` as
+  a direct dependency: its version must be whatever the library resolved.
+- **Cost accepted:** the library installs Node-only packages (`onnxruntime-node`,
+  ~290 MB) that never ship. The app's own bundle is unchanged; the worker loads
+  only when captions are first generated.
 
 ## Surprise ledger
 
@@ -331,3 +352,22 @@ copy, even across a full reload. Reading or driving the plain-URL copy shows an
 empty project and moves nothing on screen. Find the live URL with
 `performance.getEntriesByType("resource")` filtered to `stores/editorStore` and
 import the `?t=` one.
+
+### S-015 · transformers.js: four things its API does not tell you (4.3.2)
+Whisper's language is **not** detected when omitted: it warns once and assumes
+English. `pipeline()` and the tokenizer loader ignore `revision` when checking
+which files exist and ask the network about `main` every time, which breaks
+offline use with everything cached. A dropped download is not retried. And the
+runtime is fetched from jsDelivr unless `wasmPaths` is set.
+`transcribe.worker.ts` handles all four; re-check them before upgrading.
+
+### S-016 · A dependency only a worker imports reloads the page in dev
+Vite pre-bundles what it can see at startup. The first time a worker pulled in
+something new, Vite optimized it and force-reloaded the tab, losing the session.
+List it in `optimizeDeps.include`.
+
+### S-017 · Audio posted to a worker is empty afterwards
+`postMessage(x, [x.buffer])` detaches the sender's array: length 0, no error. Code
+that measured the audio after sending it silently found no speech, and a fake
+worker that only recorded the message hid it. Make fakes
+`structuredClone(message, { transfer })`.

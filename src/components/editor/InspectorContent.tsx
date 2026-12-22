@@ -52,15 +52,19 @@ export function ClipTimingFields({ clip, fps = 30, minDurUs = 100_000 }: { clip:
   const startStr = String(+(clip.startUs / 1e6).toFixed(3));
   const durStr = String(+(clip.durationUs / 1e6).toFixed(3));
 
+  // Blur also fires on simply tabbing through. The fields show rounded seconds,
+  // so committing an untouched one nudged the clip and cost an undo step; an
+  // emptied one read as 0 and sent the clip to the start.
+  const edited = (val: string, shown: string) => val.trim() !== "" && val !== shown && Number.isFinite(Number(val));
   const commitStart = (val: string) => {
     setDraft(null);
     const sec = Number(val);
-    if (Number.isFinite(sec)) moveClip(clip.id, Math.max(0, Math.round(sec * 1e6)));
+    if (edited(val, startStr)) moveClip(clip.id, Math.max(0, Math.round(sec * 1e6)));
   };
   const commitDur = (val: string) => {
     setDraft(null);
     const sec = Number(val);
-    if (Number.isFinite(sec)) trimClip(clip.id, { newDurationUs: Math.max(minDurUs, Math.round(sec * 1e6)) });
+    if (edited(val, durStr)) trimClip(clip.id, { newDurationUs: Math.max(minDurUs, Math.round(sec * 1e6)) });
   };
 
   return (
@@ -145,8 +149,10 @@ export function ClipVolumeControl({ clipId, gain = 1, showReset = false }: { cli
 /** Controls for the selected clip (used in desktop Right Inspector and mobile sheet). */
 export default function InspectorContent({
   showCaptionGlobals = false,
+  hideOverlayHeader = false,
 }: {
   showCaptionGlobals?: boolean;
+  hideOverlayHeader?: boolean;
 }) {
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
@@ -195,15 +201,15 @@ export default function InspectorContent({
       );
     case "text":
       return (
-        <OverlayCard clip={clip} title="Text overlay" icon={<IconType size={13} />} tone="var(--track-text)" colorMode="text" hideHeader={showCaptionGlobals} />
+        <OverlayCard clip={clip} title="Text overlay" icon={<IconType size={13} />} tone="var(--track-text)" colorMode="text" hideHeader={hideOverlayHeader} />
       );
     case "hook":
       return (
-        <OverlayCard clip={clip} title="Headline" icon={<IconSpark size={13} />} tone="var(--track-hook)" colorMode="text" hideHeader={showCaptionGlobals} />
+        <OverlayCard clip={clip} title="Headline" icon={<IconSpark size={13} />} tone="var(--track-hook)" colorMode="text" hideHeader={hideOverlayHeader} />
       );
     case "cta":
       return (
-        <OverlayCard clip={clip} title="Call to action" icon={<IconMegaphone size={13} />} tone="var(--track-cta)" colorMode="background" hideHeader={showCaptionGlobals} />
+        <OverlayCard clip={clip} title="Call to action" icon={<IconMegaphone size={13} />} tone="var(--track-cta)" colorMode="background" hideHeader={hideOverlayHeader} />
       );
     default: {
       const asset = project.mediaAssets.find((a) => a.id === clip.assetId);

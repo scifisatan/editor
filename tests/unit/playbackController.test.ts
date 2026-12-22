@@ -120,6 +120,18 @@ describe("PlaybackController", () => {
       expect(host.playhead).toBeLessThan(host.duration);
     });
 
+    it("reschedules audio on every wrap, so the second pass is not silent", () => {
+      const host = makeHost();
+      const seeks: number[] = [];
+      host.onSeek = (us) => void seeks.push(us);
+      host.playhead = 9_500_000;
+      const c = new PlaybackController(host);
+      c.setLoop(true);
+      c.play();
+      pumpFrame(1000);
+      expect(seeks).toEqual([0]);
+    });
+
     it("stops at the end when loop is off", () => {
       const host = makeHost();
       host.playhead = 9_500_000;

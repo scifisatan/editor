@@ -22,8 +22,10 @@ rendering path.
   lane; drop directly on a clip → overlay lane), semantic lane names
   (Main / B-roll / Overlay, double-click to rename), empty lanes hidden,
   drag-to-move clips with snapping, trim handles, split at playhead,
-  delete, zoomable ruler, draggable playhead, undo/redo via command pattern.
-- **Captions** — transcription through an abstracted browser-local mock provider. Word-level timestamps
+  delete (cutting the main video closes the gap and takes its captions along), zoomable ruler, draggable playhead, undo/redo via command pattern.
+- **Captions** — speech-to-text in the browser (Whisper in a Web Worker, language detected
+  automatically). Audio is never uploaded; the first use downloads a ~80 MB model, which is then
+  cached and works offline. Word-level timestamps
   power highlight/karaoke/pop styles. 7 presets: Minimal, Bold, Highlight,
   Box, Karaoke, Pop, Hormozi — each previewed live on canvas. Captions appear
   as editable clips on a caption track (edit text/timing, merge, split).
@@ -84,7 +86,7 @@ filmstrips and waveforms, so a reload restores the full session.
 
 | Capability | Static SPA behavior |
 |---|---|
-| Transcription | Deterministic local mock transcript with word timings |
+| Transcription | On-device Whisper with word timings; the model is fetched once from Hugging Face |
 | Hooks / CTAs | Contextual local mock suggestions seeded from transcript keywords |
 
 ## Codec strategy

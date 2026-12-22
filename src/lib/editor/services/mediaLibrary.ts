@@ -3,6 +3,7 @@ import { secondsToUs, usToSeconds } from "../model/defaults";
 import { MediaEngine, isImageFile } from "../../media/MediaEngine";
 import { MediaError } from "../../media/errors";
 import { mediaRepository } from "../persistence/ProjectRepository";
+import { SPEECH_SAMPLE_RATE } from "../ai/transcribeProtocol";
 
 export interface EnrichmentResult { filmstrip?: string[]; waveform: Float32Array }
 
@@ -24,8 +25,8 @@ export class MediaLibraryService {
       type: isImage ? "image" : isVideo ? "video" : "audio",
       mimeType: file.type || "application/octet-stream", sizeBytes: file.size, metadata,
     };
-    this.files.set(asset.id, file);
     await MediaEngine.createSession(asset.id, file);
+    this.files.set(asset.id, file);
     return asset;
   }
 
@@ -44,62 +45,87 @@ export class MediaLibraryService {
   }
 
   remove(assetId: string): void { this.files.delete(assetId); MediaEngine.destroySession(assetId); }
-  async persist(asset: MediaAsset): Promise<void> { const file = this.files.get(asset.id); if (file) await mediaRepository.putMedia({ asset, file }).catch(() => {}); }
+  /** Rejects when the browser refuses the write (quota, usually). The caller
+   *  must surface it: the project saves fine without its footage. */
+  async persist(asset: MediaAsset): Promise<void> { const file = this.files.get(asset.id); if (file) await mediaRepository.putMedia({ asset, file }); }
 
-  async restoreAssets(savedAssets: MediaAsset[]): Promise<{ assets: MediaAsset[]; filmstrips: Record<string, string[]>; waveforms: Record<string, Float32Array> }> {
+  /**
+   * Assets whose file can't be read stay in the project and are listed in
+   * `missingIds`. Dropping them let the next autosave erase the reference for
+   * good, even when the read failed only this once. → INV-PERSIST-002
+   */
+  async restoreAssets(savedAssets: MediaAsset[]): Promise<{ assets: MediaAsset[]; missingIds: string[]; filmstrips: Record<string, string[]>; waveforms: Record<string, Float32Array> }> {
     const assets: MediaAsset[] = [];
+    const missingIds: string[] = [];
+    const missing = (asset: MediaAsset) => { assets.push(asset); missingIds.push(asset.id); };
     const filmstrips: Record<string, string[]> = {};
     const waveforms: Record<string, Float32Array> = {};
     for (const asset of savedAssets) {
       const stored = await mediaRepository.getMedia(asset.id).catch(() => null);
-      if (!stored) continue;
+      if (!stored) { missing(asset); continue; }
       const file = new File([stored.file], asset.name, { type: asset.mimeType });
+      try { await MediaEngine.createSession(asset.id, file); } catch { missing(asset); continue; }
       this.files.set(asset.id, file);
-      try { await MediaEngine.createSession(asset.id, file); } catch { continue; }
-      assets.push(stored.asset);
-      const { filmstrip, waveform } = await this.enrich(asset);
-      if (filmstrip) filmstrips[asset.id] = filmstrip;
-      if (asset.type !== "image") waveforms[asset.id] = waveform;
-    }
-    return { assets, filmstrips, waveforms };
-  }
-
-  async extractWavBlob(assetId: string, sourceStartUs: number, durationUs: number): Promise<{ blob: Blob; fileName: string } | null> {
-    const s = MediaEngine.getSession(assetId);
-    if (!s.audioBufferSink) return null;
-    const chunks: AudioBuffer[] = [];
-    let sampleRate = 48_000, channels = 1;
-    for await (const w of s.audioBufferSink.buffers(sourceStartUs / 1e6, (sourceStartUs + durationUs) / 1e6)) {
-      sampleRate = w.buffer.sampleRate; channels = w.buffer.numberOfChannels; chunks.push(w.buffer);
-    }
-    if (!chunks.length) return null;
-    const pcm = new Float32Array(chunks.reduce((n, b) => n + b.length, 0) * channels);
-    let offset = 0;
-    for (const buf of chunks) {
-      for (let c = 0; c < channels; c++) {
-        const src = buf.getChannelData(Math.min(c, buf.numberOfChannels - 1));
-        for (let i = 0; i < buf.length; i++) pcm[(offset + i) * channels + c] = src[i];
+      let restoredAsset = stored.asset;
+      if (restoredAsset.type === "video") {
+        // Older saves stored raw codedWidth/codedHeight instead of oriented
+        // display dimensions; refresh from the opened track so gizmos and
+        // metadata badges match upright decoded frames immediately (INV-DECODE-004).
+        const dims = await MediaEngine.getVideoDisplayDimensions(asset.id).catch(() => null);
+        if (
+          dims &&
+          (restoredAsset.metadata.width !== dims.width ||
+            restoredAsset.metadata.height !== dims.height ||
+            restoredAsset.metadata.rotation !== dims.rotation)
+        ) {
+          restoredAsset = {
+            ...restoredAsset,
+            metadata: {
+              ...restoredAsset.metadata,
+              width: dims.width,
+              height: dims.height,
+              rotation: dims.rotation,
+            },
+          };
+        }
       }
-      offset += buf.length;
+      assets.push(restoredAsset);
+      const { filmstrip, waveform } = await this.enrich(restoredAsset);
+      if (filmstrip) filmstrips[asset.id] = filmstrip;
+      if (restoredAsset.type !== "image") waveforms[asset.id] = waveform;
     }
-    return { blob: encodeWav(pcm, sampleRate, channels), fileName: "timeline-audio.wav" };
+    return { assets, missingIds, filmstrips, waveforms };
   }
-}
 
-export function encodeWav(samples: Float32Array, sampleRate: number, channels: number): Blob {
-  const dataSize = samples.length * 2;
-  const buf = new ArrayBuffer(44 + dataSize);
-  const v = new DataView(buf);
-  const str = (off: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
-  str(0, "RIFF"); v.setUint32(4, 36 + dataSize, true); str(8, "WAVE"); str(12, "fmt ");
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, channels, true);
-  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * channels * 2, true);
-  v.setUint16(32, channels * 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, dataSize, true);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  /** A clip's sound as Whisper wants it: 16 kHz mono, sample 0 at `sourceStartUs`. */
+  async extractSpeechPcm(assetId: string, sourceStartUs: number, durationUs: number, signal?: AbortSignal): Promise<Float32Array | null> {
+    const s = MediaEngine.getSession(assetId);
+    if (!s.audioBufferSink || durationUs <= 0) return null;
+    const startS = sourceStartUs / 1e6, durationS = durationUs / 1e6;
+    let mono: Float32Array | null = null, sampleRate = 0;
+    for await (const { buffer, timestamp } of s.audioBufferSink.buffers(startS, startS + durationS)) {
+      signal?.throwIfAborted();
+      sampleRate ||= buffer.sampleRate;
+      mono ??= new Float32Array(Math.ceil(durationS * sampleRate));
+      // Placed by timestamp, not appended: the first buffer usually begins before
+      // the clip does, and a gap in the source must stay a gap in the timing.
+      const at = Math.round((timestamp - startS) * sampleRate);
+      const from = Math.max(0, -at), to = Math.min(buffer.length, mono.length - at);
+      for (let c = 0; c < buffer.numberOfChannels; c++) {
+        const channel = buffer.getChannelData(c);
+        for (let i = from; i < to; i++) mono[at + i] += channel[i] / buffer.numberOfChannels;
+      }
+    }
+    if (!mono) return null;
+    if (sampleRate === SPEECH_SAMPLE_RATE) return mono;
+    const ctx = new OfflineAudioContext(1, Math.max(1, Math.ceil(durationS * SPEECH_SAMPLE_RATE)), SPEECH_SAMPLE_RATE);
+    const source = ctx.createBufferSource();
+    source.buffer = ctx.createBuffer(1, mono.length, sampleRate);
+    source.buffer.getChannelData(0).set(mono);
+    source.connect(ctx.destination);
+    source.start();
+    return (await ctx.startRendering()).getChannelData(0);
   }
-  return new Blob([buf], { type: "audio/wav" });
 }
 
 export { secondsToUs, usToSeconds };

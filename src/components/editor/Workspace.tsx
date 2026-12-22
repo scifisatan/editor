@@ -85,8 +85,6 @@ export function ToolNavigation({ mobile = false }: { mobile?: boolean }) {
 /** Mounted once across layout changes; hidden panels retain drafts and scroll. */
 export default function Workspace({ mobile }: { mobile: boolean }) {
   const active = useEditorStore((s) => s.activeTool);
-  const textKind = useEditorStore((s) => s.textKind);
-  const setTextKind = useEditorStore((s) => s.setTextKind);
   const sheet = useEditorStore((s) => s.mobileSheetPanel);
   const project = useEditorStore((s) => s.project);
   const selectedId = useEditorStore((s) => s.selectedClipId);
@@ -99,8 +97,8 @@ export default function Workspace({ mobile }: { mobile: boolean }) {
   const content: Record<WorkspaceTool, React.ReactNode> = {
     media: <MediaPanel />,
     text: (
-      <div className="space-y-6">
-        <TextPanel kind={textKind} onKindChange={setTextKind} />
+      <div className="space-y-5">
+        <TextPanel />
         <CaptionSection />
       </div>
     ),
@@ -142,9 +140,9 @@ export default function Workspace({ mobile }: { mobile: boolean }) {
           inert={!!utility || value !== active}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5"
         >
-          {target === value && ["media", "music"].includes(value) && (
+          {target === value && (
             <div className="mb-4 lg:hidden">
-              <InspectorContent />
+              <InspectorContent showCaptionGlobals />
             </div>
           )}
           {content[value]}

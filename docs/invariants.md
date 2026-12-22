@@ -70,8 +70,27 @@ somewhere else, that copy is a bug: replace it with the ID.
 ### INV-TIME-003 — Trims clamp to source duration and `MIN_CLIP_DURATION_US`
 - **Tier:** unit · **Owner:** `TimelineOperations.trimClip`
 - **Enforced by:** `tests/unit/timelineOperations.test.ts`
+- **Statement:** `resolveTrim` is the one place that decides where a trim lands
+  (neighbours, footage, minimum length). `trimClip` and both drag previews
+  (`TimelineTrackRow`, `MobileScrubber`) use it. A head trim never moves the
+  tail; `newStartUs` + `newDurationUs` together describe an END.
 - **Symptom:** Zero-length or past-the-end clips; decoder asked for frames that
-  do not exist.
+  do not exist. Pulling the head of an untrimmed clip left slid the whole clip
+  along the lane, and the handle sprang back on release.
+
+### INV-TIME-004 — Deleting footage closes the hole it leaves
+- **Tier:** unit · **Owner:** `TimelineOperations.deleteClips`, `editorStore`
+  (`deleteClipById`, `deleteSelectedClips`, `removeAsset`)
+- **Enforced by:** `tests/unit/timelineOperations.test.ts`, `tests/unit/editorStore.test.ts`
+- **Statement:** Only the main video lane (the first video lane) ripples, and
+  only by the deleted clip's own span: gaps made on purpose survive. Clips on
+  other unlocked lanes that start after the hole move with the footage; one that
+  spans it stays whole. Captions spoken in a deleted clip go with it; captions
+  made from another lane follow that lane. It is one undo step, the toast says
+  how many captions went, and the playhead stays on its frame. Deleting from any
+  other lane moves nothing. ⌘X leaves the space, so a paste can refill it.
+- **Symptom:** Every cut left a black hole to close by hand, with captions for
+  words nobody says any more hanging over it.
 
 ---
 
@@ -134,6 +153,15 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Symptom:** A clip's Vivid/Sepia look bleeds onto captions and overlays
   painted later in the same frame — the whole lower third turns sepia.
 
+### INV-RENDER-007 — Text decoration scales with the canvas
+- **Tier:** unit · **Owner:** `render/TextRenderer.ts` (`designPx`)
+- **Enforced by:** `tests/unit/textRenderer.test.ts`
+- **Statement:** Stroke widths, box padding and corner radii are authored in
+  pixels of a 1080-short-side canvas and scaled to the real one. Font sizes are
+  already canvas fractions.
+- **Symptom:** The same caption had a 1.5× heavier outline in a 720p export than
+  in the 1080p preview.
+
 ---
 
 ## INV-CAPTION — caption semantics
@@ -169,6 +197,45 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Enforced by:** `tests/unit/timelineOperations.test.ts`
 - **Symptom:** Empty caption clips that render nothing and cannot be selected.
 
+### INV-CAPTION-004 — A caption is always fully inside the frame
+- **Tier:** unit · **Owner:** `render/TextRenderer.ts` (`fitCaptionLayout`)
+- **Enforced by:** `tests/unit/textRenderer.test.ts`
+- **Statement:** `positionY` is where the block wants its centre. A block that
+  would cross an edge slides back inside; the font shrinks only when one word is
+  wider than the column or the block is taller than the frame.
+- **Symptom:** The default style lost its last line off the bottom of the video.
+
+### INV-CAPTION-005 — Placeholder captions are labelled until rewritten
+- **Tier:** unit · **Owner:** `editorStore` (`generateCaptions`,
+  `updateCaptionText`), `CaptionPanel`, `ExportDialog`
+- **Enforced by:** `tests/unit/editorStore.test.ts`
+- **Statement:** Projects made before real transcription hold captions marked
+  `sample: true`. The panel and the export dialog warn while any remain; editing
+  the text clears the flag, regenerating replaces them, merging keeps it. Nothing
+  sets the flag any more.
+- **Symptom:** Canned sentences presented as a transcript, published by mistake.
+
+### INV-CAPTION-006 — Generated captions hold only words that were said, on this device
+- **Tier:** unit (audio selection, noise, cancel, retry); running the real model
+  is **manual** · **Owner:** `ai/speech.ts`, `ai/whisperProvider.ts`,
+  `workers/transcribe.worker.ts`
+- **Enforced by:** `tests/unit/transcription.test.ts`, `tests/unit/editorStore.test.ts`
+- **Statement:** Silence is never sent to the model, and what it makes of music
+  or noise is discarded. No speech found leaves existing captions alone. Audio
+  never leaves the browser; the model and runtime are pinned, and once cached
+  need no network. Cancelling terminates the worker.
+- **Symptom:** A silent clip captioned "you", a song captioned "Music"; captions
+  failing offline although the model was already downloaded.
+
+### INV-CAPTION-007 — Captions land where the footage is now
+- **Tier:** unit · **Owner:** `timeline/captionPlacement.ts`, `editorStore.generateCaptions`
+- **Enforced by:** `tests/unit/captionPlacement.test.ts`, `tests/unit/editorStore.test.ts`
+- **Statement:** Transcription runs for seconds to minutes with the editor live.
+  Phrases are anchored to source time and placed on the track as it is when they
+  arrive: moved, trimmed, split or deleted clips are followed. Finishing never
+  changes the open panel or the selection.
+- **Symptom:** Captions over the wrong words after trimming a clip mid-way.
+
 ---
 
 ## INV-DECODE — frame service
@@ -193,6 +260,29 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Statement:** Encoded frames are not independently decodable; a backward seek
   must re-enter at a keyframe.
 - **Symptom:** Garbled/green frames, or a decoder error, when scrubbing left.
+
+### INV-DECODE-004 — Container rotation is baked into decoded bitmaps and metadata uses display dimensions
+- **Tier:** unit · **Owner:** `src/lib/media/SequentialFrameReader.ts`
+  (`videoSampleToBitmap`), `src/lib/media/MediaEngine.ts` (`probe`,
+  `getVideoDisplayDimensions`), `src/lib/editor/services/mediaLibrary.ts`
+  (`restoreAssets`)
+- **Enforced by:** `tests/unit/sequentialFrameReader.test.ts`
+  ("videoSampleToBitmap orientation"), `tests/unit/mediaOrientation.test.ts`
+- **Statement:** WebCodecs decodes video frames in raw coded/sensor orientation,
+  while MP4/MOV `tkhd` rotation lives on `VideoSample.rotation` and is ignored by
+  `createImageBitmap`. Whenever `sample.rotation !== 0`, `videoSampleToBitmap`
+  must bake the rotation (and any `maxDimension` downscale) via `sample.draw()`
+  onto a worker-safe `OffscreenCanvas` sized to `displayWidth × displayHeight`
+  — never passing rotated display dimensions to `createImageBitmap` on an
+  unrotated frame. `MediaEngine.probe()` records `getDisplayWidth()` /
+  `getDisplayHeight()` (not raw `codedWidth` / `codedHeight`), and
+  `mediaLibrary.restoreAssets()` refreshes video dimensions from the opened
+  track so older saved projects heal on load.
+- **Symptom:** Portrait phone videos (coded landscape with 90°/270° rotation) or
+  rotated landscape videos rendered sideways, squashed into transposed preview
+  dimensions, or in the wrong orientation in preview and export, while the
+  `TransformGizmo` selection overlay showed the opposite orientation from the
+  rendered video frame.
 
 ---
 
@@ -248,6 +338,18 @@ somewhere else, that copy is a bug: replace it with the ID.
   exceeded is the realistic one — was only `console.warn`ed. For an editor with
   no account and no cloud, "is my work safe?" is the whole trust question.
 
+### INV-PERSIST-002 — Work the browser could not store is never lost quietly
+- **Tier:** unit · **Owner:** `editorStore` (`persistAsset`, `flushAutosave`,
+  `returnToProjects`, `saveNow`), `mediaLibrary` (`persist`, `restoreAssets`)
+- **Enforced by:** `tests/unit/multiProject.test.ts`
+- **Statement:** A refused media write lands in `unstoredAssetIds`: the header
+  says so, the tab refuses to close, and ⌘S retries. Leaving for Projects after a
+  failed save needs an explicit "Leave anyway". An asset whose file cannot be
+  read back stays in the project and is listed in `missingAssetIds`.
+- **Symptom:** `persist` swallowed quota errors, so the header read "Saved" for a
+  video that was gone on reload. `restoreAssets` then dropped the asset, and the
+  next autosave erased the reference for good.
+
 ### INV-RES-004 — Media outlives every history state that can reach it
 - **Tier:** unit · **Owner:** `lib/stores/editorStore.ts`
   (`releaseUnreachableAssets`), `lib/editor/services/mediaLibrary.ts`,
@@ -299,12 +401,13 @@ somewhere else, that copy is a bug: replace it with the ID.
   history entry. Discrete actions omit the key.
 - **Symptom:** Typing a 40-character caption creates 40 undo steps.
 - **Also keyed:** `setClipGain` (`gain:<clipId>`) — a volume slider drag is one
-  step (`editorStore.test.ts`, "a volume drag is one undo step").
+  step (`editorStore.test.ts`, "a volume drag is one undo step") — and
+  `updateCaptionStyle` (per property), for the caption size slider.
 
 ### INV-HIST-005 — A destructive action says so, and offers the way back
 - **Tier:** unit · **Owner:** `editorStore` (`showToast`, `undoAction`,
-  `deleteSelectedClips`, `deleteClipById`, `removeAsset`,
-  `removeTimelineTrack`), `Editor.tsx` toast stack
+  `deleteSelectedClips`, `deleteClipById`, `cutSelectedClips`, `removeAsset`,
+  `removeTimelineTrack`, `generateCaptions` when it replaces), `Editor.tsx` toast stack
 - **Enforced by:** `tests/unit/editorStore.test.ts`
 - **Statement:** Anything that makes content disappear raises a toast carrying
   an **Undo** action. The action captures `past.length` at the time it is
@@ -417,10 +520,16 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Tier:** review ⚠️ · **Owner:** `services/previewAudio.ts` + `audioMix.ts`
 - **Enforced by:** — (two paths, one meaning; `PLAN-P1-5` proposes a shared
   schedule function)
-- **Statement:** Preview reschedules on play and on seek-while-playing; export
-  renders the full mix and feeds the encoder in chunks. **If either changes,
-  test both.**
-- **Symptom:** The mix you hear while editing is not the mix in the file.
+- **Statement:** Preview reschedules on play, on seek-while-playing, on every
+  loop wrap, and (debounced) when an edit during playback changes
+  `collectAudioEvents`; export renders the full mix and feeds the encoder in
+  chunks. **If either changes, test both.** Preview sources start on the clock
+  value the playhead is anchored to: any scheduling lead is audible lag.
+- **Partly enforced:** the loop and edit cases, in `playbackController.test.ts`
+  and `editorStore.test.ts`.
+- **Symptom:** The mix you hear while editing is not the mix in the file. A
+  looping preview was silent from its second pass; muting a lane during playback
+  did nothing until the next pause.
 
 ---
 
@@ -442,12 +551,21 @@ somewhere else, that copy is a bug: replace it with the ID.
 - **Symptom:** A silent export, discovered only on upload.
 
 ### INV-EXPORT-003 — The React thread never blocks on export
-- **Tier:** review ⚠️ · **Owner:** `lib/media/export/ExportService.ts`,
+- **Tier:** review ⚠️ (cancel: unit) · **Owner:** `lib/media/export/ExportService.ts`,
   `lib/workers/export.worker.ts`
-- **Enforced by:** — (browser tier; see `docs/agent-interface.md`)
+- **Enforced by:** `tests/unit/exportService.test.ts` for cancel; the rest is
+  browser tier, see `docs/agent-interface.md`
 - **Statement:** The full decode → compose → encode → mux pipeline runs in the
-  worker. Progress and cancellation cross the bridge as messages.
+  worker. Progress and cancellation cross the bridge as messages. The audio mix
+  runs before the worker exists, so cancelling then aborts the job directly.
 - **Symptom:** The UI freezes for the length of the export; cancel does nothing.
+
+### INV-EXPORT-004 — A finished export is only offered while it matches the timeline
+- **Tier:** review ⚠️ · **Owner:** `components/editor/export/ExportDialog.tsx`
+- **Enforced by:** — (needs the browser tier)
+- **Statement:** The done screen survives a close, but falls back to settings as
+  soon as the project differs from the one rendered.
+- **Symptom:** Export, edit, Export again: the dialog handed out the old cut.
 
 ---
 
@@ -518,19 +636,21 @@ somewhere else, that copy is a bug: replace it with the ID.
 |---|---|
 | `lib/editor/model/` | INV-TIME-001 |
 | `lib/editor/timeline/TimelineViewport.ts` | INV-VIEW-001 |
-| `lib/editor/timeline/TimelineOperations.ts` | INV-TIME-002/003, INV-CAPTION-001/002/003, INV-STORE-004 |
+| `lib/editor/timeline/TimelineOperations.ts` | INV-TIME-002/003/004, INV-CAPTION-001/002/003/005, INV-STORE-004 |
+| `lib/editor/timeline/captionPlacement.ts` | INV-CAPTION-001/007 |
+| `lib/editor/ai/speech.ts`, `ai/whisperProvider.ts`, `lib/workers/transcribe.worker.ts` | INV-CAPTION-006, INV-LAYER-002 |
 | `lib/editor/commands.ts`, `services/commandHistory.ts` | INV-HIST-001…004, INV-RES-004 |
-| `lib/editor/services/mediaLibrary.ts` | INV-RES-001, INV-RES-004 |
+| `lib/editor/services/mediaLibrary.ts` | INV-RES-001, INV-RES-004, INV-DECODE-004, INV-PERSIST-002 |
 | `lib/editor/services/previewAudio.ts` | INV-AUDIO-004 |
-| `lib/editor/playback/PlaybackController.ts` | INV-AUDIO-001 |
+| `lib/editor/playback/PlaybackController.ts` | INV-AUDIO-001, INV-AUDIO-004 |
 | `lib/render/Compositor.ts` | INV-RENDER-001…005, INV-RES-002 |
-| `lib/render/TextRenderer.ts` | INV-CAPTION-001, INV-LAYER-002 |
-| `lib/media/SequentialFrameReader.ts` | INV-DECODE-001/002/003, INV-RES-002 |
-| `lib/media/MediaEngine.ts`, `FrameCache.ts` | INV-RES-003 |
+| `lib/render/TextRenderer.ts` | INV-CAPTION-001/004, INV-RENDER-007, INV-LAYER-002 |
+| `lib/media/SequentialFrameReader.ts` | INV-DECODE-001…004, INV-RES-002 |
+| `lib/media/MediaEngine.ts`, `FrameCache.ts` | INV-RES-003, INV-DECODE-004 |
 | `lib/media/audioMix.ts` | INV-AUDIO-002/003 |
 | `lib/media/export/codecStrategy.ts` | INV-EXPORT-001/002 |
 | `lib/media/export/ExportService.ts`, `lib/workers/export.worker.ts` | INV-EXPORT-003, INV-RES-002, INV-LAYER-002 |
-| `lib/stores/editorStore.ts` | INV-STORE-001/002/003/004, INV-HIST-002, INV-RES-004, INV-LAYER-003 |
+| `lib/stores/editorStore.ts` | INV-STORE-001…008, INV-HIST-002/005, INV-RES-004, INV-PERSIST-001/002, INV-CAPTION-005/006/007, INV-TIME-004, INV-LAYER-003 |
 | `lib/telemetry/` | INV-TELEM-001/002/003 |
 
 ## INV-UI — workspace continuity
@@ -606,3 +726,43 @@ decoders; deleting an active project silently re-saved it, or deleted media
 blobs still referenced by a duplicated project.
 **Tier:** unit — `tests/unit/multiProject.test.ts`.
 **Owner:** `lib/stores/editorStore.ts`, `lib/editor/persistence/ProjectRepository.ts`.
+
+### INV-STORE-007 — Slow work stays with the project that started it
+
+Imports, thumbnails and caption generation outlive navigation. Anything that
+finishes after another project was opened is discarded, never applied there.
+
+**Failure symptom:** a video from the previous project turned up in the next one.
+**Tier:** unit — `tests/unit/multiProject.test.ts` (import; the thumbnail and
+caption guards are review only).
+**Owner:** `editorStore.importFiles`, `generateCaptions`.
+
+### INV-STORE-008 — A drop that can't be read leaves nothing behind
+
+`createProjectFromFiles` removes the project it made when every file failed,
+stays on Projects, and keeps the message that says why.
+
+**Failure symptom:** an empty project named after the broken file.
+**Tier:** unit — `tests/unit/multiProject.test.ts`.
+**Owner:** `editorStore.createProjectFromFiles`.
+
+### INV-UI-005 — A ⌘ chord is not its bare letter
+
+A ⌘/Ctrl chord the editor does not define is left to the browser. Only
+navigation and delete keys keep their plain meaning with a modifier held.
+⌘S saves.
+
+**Failure symptom:** ⌘S split the selected clip.
+**Tier:** unit — `tests/unit/keyboardFocus.test.ts`.
+**Owner:** `components/editor/keyboardFocus.ts` (`chordKeepsPlainShortcut`),
+`Editor.tsx`.
+
+### INV-UI-006 — A file dropped anywhere never replaces the editor
+
+Browsers open a file dropped where nothing accepts it. `Editor.tsx` refuses file
+drops no zone has claimed; zones claim one with `preventDefault()`.
+
+**Failure symptom:** dropping a photo on the preview or a caption lane navigated
+the tab to that photo.
+**Tier:** review ⚠️ (browser tier). **Owner:** `Editor.tsx`,
+`timeline/TimelineTrackRow.tsx`.

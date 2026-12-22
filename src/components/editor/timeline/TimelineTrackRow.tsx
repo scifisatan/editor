@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useEditorStore, playbackController } from "@/lib/stores/editorStore";
 import type { TimelineClip as ClipModel, TimelineTrack } from "@/lib/editor/model/types";
-import { canPlaceClipOnTrack, findClosestFreeStartUs, findFreeStartUs, resolveGroupMoveUs } from "@/lib/editor/timeline/TimelineOperations";
+import { canPlaceClipOnTrack, findClosestFreeStartUs, findFreeStartUs, resolveGroupMoveUs, resolveTrim } from "@/lib/editor/timeline/TimelineOperations";
 import { collectSnapPoints, resolveClipSnap, resolveSnap, snapThresholdUs } from "@/lib/editor/timeline/TimelineSnapping";
 import { ClipFilmstrip, TRACK_HEIGHTS, TRACK_THEME, WaveformCanvas, laneHeight } from "./trackTheme";
 import ClipTransitionControl from "./ClipTransitionControl";
@@ -111,20 +111,25 @@ export default function TimelineTrackRow({
       } else if (mode === "trim-start") {
         let s = Math.max(0, Math.min(cur.origStartUs + cur.origDurationUs - 100_000, cur.origStartUs + deltaUs));
         if (snap) { const r = resolveSnap(s, points, thresholdUs); s = r.us; snapAt = r.point?.us ?? null; }
-        nextStart = Math.max(0, Math.min(s, cur.origStartUs + cur.origDurationUs - 100_000));
-        nextDur = cur.origStartUs + cur.origDurationUs - nextStart;
+        const r = resolveTrim(track.clips, clip, { newStartUs: s });
+        nextStart = r.startUs; nextDur = r.durationUs;
+        if (nextStart !== Math.round(s)) snapAt = null;
       } else {
         let end = cur.origStartUs + cur.origDurationUs + deltaUs;
         if (snap) { const r = resolveSnap(end, points, thresholdUs); end = r.us; snapAt = r.point?.us ?? null; }
-        nextDur = Math.max(100_000, end - cur.origStartUs);
+        nextDur = resolveTrim(track.clips, clip, { newDurationUs: end - cur.origStartUs }).durationUs;
+        if (nextDur !== Math.round(end - cur.origStartUs)) snapAt = null;
       }
       st.setActiveSnap(snapAt);
       const updated = { ...cur, previewStartUs: nextStart, previewDurationUs: nextDur };
       dragRef.current = updated; setDrag(updated);
     };
 
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp);
+      // The browser took the gesture over (touch scroll, system swipe): the
+      // user never let go, so nothing is committed.
+      if (ev.type === "pointercancel") active = false;
       const cur = dragRef.current; dragRef.current = null; setDrag(null);
       const st = useEditorStore.getState();
       const groupDelta = st.groupDragDeltaUs ?? 0;
@@ -142,7 +147,7 @@ export default function TimelineTrackRow({
         st.trimClip(cur.clipId, { newDurationUs: cur.previewDurationUs });
       }
     };
-    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", onUp);
   };
 
   return (
@@ -158,21 +163,24 @@ export default function TimelineTrackRow({
         playbackController.beginScrub(); seek(e.clientX);
         const move = (ev: PointerEvent) => seek(ev.clientX);
         const up = (ev: PointerEvent) => {
-          window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+          window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
           playbackController.endScrub();
           if (Math.abs(ev.clientX - sx) < DRAG_THRESHOLD_PX) onSelectClip(null);
         };
-        window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+        window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
       }}
       onDragOver={(e) => {
-        if (track.type !== "video" || track.locked || (!e.dataTransfer.types.includes("text/x-asset-id") && !e.dataTransfer.types.includes("Files"))) return;
-        e.preventDefault(); e.dataTransfer.dropEffect = "copy";
-        const us = Math.max(0, (e.clientX - e.currentTarget.getBoundingClientRect().left) / pxPerUs);
+        if ((track.type !== "video" && track.type !== "audio") || track.locked || (!e.dataTransfer.types.includes("text/x-asset-id") && !e.dataTransfer.types.includes("Files"))) return;
         const st = useEditorStore.getState();
         const asset = st.draggingAssetId ? st.project.mediaAssets.find((a) => a.id === st.draggingAssetId) : undefined;
+        const files = Array.from(e.dataTransfer.items).filter((i) => i.kind === "file");
+        const isAudio = asset ? asset.type === "audio" : files.length > 0 && files.every((i) => i.type.startsWith("audio/"));
+        if (isAudio !== (track.type === "audio")) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+        const us = Math.max(0, (e.clientX - e.currentTarget.getBoundingClientRect().left) / pxPerUs);
         const dur = asset?.metadata.durationUs || 3_000_000, label = asset?.name ?? "New clip";
         if (track.clips.some((c) => us > c.startUs && us < c.startUs + c.durationUs)) {
-          st.setTimelineDragPreview(null); st.setPhantomLane({ trackType: "video", startUs: us, durationUs: dur, label });
+          st.setTimelineDragPreview(null); st.setPhantomLane({ trackType: isAudio ? "audio" : "video", startUs: us, durationUs: dur, label });
         } else {
           st.setPhantomLane(null); st.setTimelineDragPreview({ clipId: "__incoming__", sourceTrackId: track.id, targetTrackId: track.id, startUs: findFreeStartUs(track.clips, us, dur), durationUs: dur, label });
         }
@@ -181,7 +189,7 @@ export default function TimelineTrackRow({
       onDrop={(e) => {
         const st = useEditorStore.getState();
         st.setPhantomLane(null); st.setTimelineDragPreview(null); st.setDraggingAsset(null);
-        if (track.type !== "video" || track.locked) return;
+        if ((track.type !== "video" && track.type !== "audio") || track.locked) return;
         const us = Math.max(0, (e.clientX - e.currentTarget.getBoundingClientRect().left) / pxPerUs);
         if (e.dataTransfer.files.length) { e.preventDefault(); void st.importFilesToTimeline(e.dataTransfer.files, { trackId: track.id, startUs: us }); return; }
         const id = e.dataTransfer.getData("text/x-asset-id");

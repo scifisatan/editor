@@ -7,7 +7,7 @@
  * MediaEngine and IndexedDB persistence are mocked — these tests exercise
  * pure store logic.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The registry is modelled rather than stubbed: INV-RES-004 is a statement
 // about WHEN a file stops being registered, so a `remove: vi.fn()` that never
@@ -38,7 +38,7 @@ vi.mock("@/lib/editor/services/mediaLibrary", () => ({
     }),
     persist: vi.fn(async () => {}),
     restoreAssets: vi.fn(async () => ({ assets: [], filmstrips: {}, waveforms: {} })),
-    extractWavBlob: vi.fn(async () => null),
+    extractSpeechPcm: vi.fn(async () => new Float32Array(16_000)),
   },
 }));
 
@@ -67,9 +67,39 @@ vi.mock("@/lib/editor/persistence/ProjectRepository", () => ({
   },
 }));
 
+// The real provider downloads a model and needs a Worker; this one "hears" a
+// two-word phrase every second of every clip.
+vi.mock("@/lib/editor/ai/whisperProvider", () => ({
+  transcriptionProvider: {
+    transcribe: vi.fn(async (clips: Array<{ durationUs: number }>) =>
+      clips.map(({ durationUs }) => ({
+        language: "en",
+        segments: Array.from({ length: Math.floor(durationUs / 1e6) }, (_, i) => ({
+          id: `seg-${i}`,
+          startUs: i * 1e6,
+          endUs: i * 1e6 + 800_000,
+          text: `heard ${i}`,
+          words: [
+            { text: "heard", startUs: i * 1e6, endUs: i * 1e6 + 400_000 },
+            { text: `${i}`, startUs: i * 1e6 + 400_000, endUs: i * 1e6 + 800_000 },
+          ],
+        })),
+      })),
+    ),
+  },
+}));
+
 import { useEditorStore } from "@/lib/stores/editorStore";
+import { transcriptionProvider } from "@/lib/editor/ai/whisperProvider";
+import { TranscriptionError } from "@/lib/editor/ai/transcription";
 import { mediaLibrary } from "@/lib/editor/services/mediaLibrary";
-import { projectDurationUs } from "@/lib/editor/timeline/TimelineEngine";
+import { previewAudio } from "@/lib/editor/services/previewAudio";
+import {
+  countSampleCaptions,
+  defaultCaptionSourceTrackId,
+  getCaptionSourceTracks,
+  projectDurationUs,
+} from "@/lib/editor/timeline/TimelineEngine";
 import type { ClipTransform, MediaAsset } from "@/lib/editor/model/types";
 import { DEFAULT_TRANSFORM } from "@/lib/editor/model/types";
 
@@ -96,6 +126,7 @@ function videoTrackWithDuration(durationUs: number) {
 }
 
 beforeEach(() => {
+  for (const id of ["asset-1", "asset-vo"]) registeredFiles.add(id);
   // replaceProject keeps the CommandHistory service in sync with the store —
   // setting state directly would desync them (the service owns undo/redo).
   const base = useEditorStore.getState().project;
@@ -266,6 +297,72 @@ describe("dropping files on the timeline imports AND places them", () => {
       .getState()
       .importFilesToTimeline([file("notes.txt", "text/plain")], { startUs: 0 });
     expect(currentProject().tracks).toHaveLength(before);
+  });
+});
+
+describe("deleting a clip closes the gap (INV-TIME-004)", () => {
+  const setup = () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: currentProject().tracks.map((t) => {
+        if (t.type === "video")
+          return { ...t, clips: ["a", "b", "c"].map((id, i) => ({ id, assetId: `asset-${id}`, startUs: i * 2_000_000, durationUs: 2_000_000 })) };
+        if (t.type === "caption")
+          return { ...t, clips: ["a", "b", "c"].map((id, i) => ({ id: `cap-${id}`, startUs: i * 2_000_000 + 500_000, durationUs: 1_000_000, caption: { text: id, words: [] } })) };
+        return t;
+      }),
+    });
+  };
+  const layout = () =>
+    Object.fromEntries(currentProject().tracks.flatMap((t) => t.clips.map((c) => [c.id, c.startUs / 1e6])));
+
+  it("is one undo step, says the caption went too, and keeps the playhead on its frame", () => {
+    setup();
+    const before = layout();
+    useEditorStore.getState()._setPlayhead(5_000_000);
+    useEditorStore.getState().setSelectedClip("b");
+    const depth = useEditorStore.getState().past.length;
+    useEditorStore.getState().deleteSelectedClips();
+
+    expect(layout()).toEqual({ a: 0, "cap-a": 0.5, c: 2, "cap-c": 2.5 });
+    expect(useEditorStore.getState().playheadUs).toBe(3_000_000);
+    expect(useEditorStore.getState().selectedClipIds).toEqual([]);
+    expect(useEditorStore.getState().toasts.at(-1)!.message).toBe("Clip and 1 caption deleted");
+    expect(useEditorStore.getState().past).toHaveLength(depth + 1);
+    useEditorStore.getState().undo();
+    expect(layout()).toEqual(before);
+  });
+
+  it("drops a selected caption that was deleted along with its footage", () => {
+    setup();
+    useEditorStore.getState().setSelectedClip("cap-b");
+    useEditorStore.getState().deleteClipById("b");
+    expect(useEditorStore.getState().selectedClipId).toBeNull();
+  });
+
+  it("closes the gap when removing an asset deletes its clips", () => {
+    setup();
+    useEditorStore.getState().removeAsset("asset-a");
+    expect(layout()).toEqual({ b: 0, "cap-b": 0.5, c: 2, "cap-c": 2.5 });
+  });
+
+  it("changes nothing, and adds no undo step, on a locked lane", () => {
+    setup();
+    useEditorStore.getState().toggleTrackLocked("trk-video");
+    const before = layout();
+    const depth = useEditorStore.getState().past.length;
+    useEditorStore.getState().setSelectedClip("b");
+    useEditorStore.getState().deleteSelectedClips();
+    useEditorStore.getState().deleteClipById("b");
+    expect(layout()).toEqual(before);
+    expect(useEditorStore.getState().past).toHaveLength(depth);
+  });
+
+  it("cutting leaves the space, so pasting can put the clip straight back", () => {
+    setup();
+    useEditorStore.getState().setSelectedClip("b");
+    useEditorStore.getState().cutSelectedClips();
+    expect(layout()).toMatchObject({ a: 0, c: 4, "cap-b": 2.5 });
   });
 });
 
@@ -629,7 +726,7 @@ describe("CTA placement", () => {
 describe("plain text placement", () => {
   // Symptom: the `text` lane existed in the model, renderer and timeline, but
   // no action could create one, so "Text" was a type users could never get.
-  it("adds plain text at the playhead on a text lane, separate from hooks and CTAs", () => {
+  it("adds plain text at the playhead on a text lane, immediately visible and selected", () => {
     useEditorStore.getState()._setPlayhead(1_500_000);
     useEditorStore.getState().addText("Wait for it");
     const textTrack = currentProject().tracks.find((t) => t.type === "text")!;
@@ -638,6 +735,8 @@ describe("plain text placement", () => {
     expect(clip.startUs).toBe(1_500_000);
     expect(clip.durationUs).toBe(3_000_000);
     expect(clip.overlay?.text).toBe("Wait for it");
+    expect(clip.overlay?.animation).toBe("none");
+    expect(useEditorStore.getState().selectedClipId).toBe(clip.id);
     expect(currentProject().tracks.some((t) => t.type === "hook" && t.clips.length > 0)).toBe(false);
   });
 
@@ -1252,8 +1351,108 @@ describe("captions live in the Text tool (D-010)", () => {
     await useEditorStore.getState().generateCaptions("auto");
     const state = useEditorStore.getState();
     expect(state.project.tracks.find((t) => t.type === "caption")!.clips.length).toBeGreaterThan(0);
+    expect(state.project.captionSourceTrackId).toBe("trk-video");
     expect(state.activeTool).toBe("text");
     expect(state.selectedClipId).toBeNull();
+  });
+});
+
+describe("track-level caption generation", () => {
+  it("captions every audible clip on a cut-up track, respecting gaps, skipping muted clips, and keeping words clip-relative", async () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: currentProject().tracks.map((t) =>
+        t.type === "video"
+          ? {
+              ...t,
+              clips: [
+                { id: "cut-1", assetId: "asset-1", startUs: 0, durationUs: 2_000_000, sourceStartUs: 0 },
+                { id: "cut-muted", assetId: "asset-1", startUs: 3_000_000, durationUs: 2_000_000, gain: 0 },
+                { id: "cut-2", assetId: "asset-1", startUs: 6_000_000, durationUs: 2_000_000, sourceStartUs: 1_000_000 },
+              ],
+            }
+          : t,
+      ),
+    });
+
+    await useEditorStore.getState().generateCaptions({ trackId: "trk-video" });
+    const caps = currentProject().tracks.find((t) => t.type === "caption")!.clips;
+    expect(caps.length).toBeGreaterThanOrEqual(2);
+    // Unique IDs across multiple clips.
+    expect(new Set(caps.map((c) => c.id)).size).toBe(caps.length);
+    // Clip 1 captions stay inside [0, 2s]; muted clip [3s, 5s] produces none; clip 2 captions land inside [6s, 8s].
+    const inClip1 = caps.filter((c) => c.startUs >= 0 && c.startUs + c.durationUs <= 2_000_000);
+    const inMuted = caps.filter((c) => c.startUs >= 3_000_000 && c.startUs < 5_000_000);
+    const inClip2 = caps.filter((c) => c.startUs >= 6_000_000 && c.startUs + c.durationUs <= 8_000_000);
+    expect(inClip1.length).toBeGreaterThan(0);
+    expect(inMuted).toHaveLength(0);
+    expect(inClip2.length).toBeGreaterThan(0);
+    // INV-CAPTION-001: word timings stay clip-relative (0..clip.durationUs), never offset by 6s.
+    for (const c of inClip2) {
+      for (const w of c.caption?.words ?? []) {
+        expect(w.startUs).toBeGreaterThanOrEqual(0);
+        expect(w.endUs).toBeLessThanOrEqual(c.durationUs);
+      }
+    }
+  });
+
+  it("captions a chosen audio track, records its source track ID, and rolls both back on undo", async () => {
+    const voAsset: MediaAsset = {
+      id: "asset-vo",
+      name: "voiceover.wav",
+      type: "audio",
+      mimeType: "audio/wav",
+      sizeBytes: 1,
+      metadata: { durationUs: 4_000_000, hasAudio: true },
+    };
+    const imgAsset: MediaAsset = {
+      id: "asset-img",
+      name: "still.png",
+      type: "image",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      metadata: { durationUs: 0, hasAudio: false },
+    };
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      mediaAssets: [voAsset, imgAsset],
+      tracks: [
+        ...currentProject().tracks.map((t) =>
+          t.type === "audio"
+            ? { ...t, name: "Voiceover", clips: [{ id: "vo-1", startUs: 1_000_000, durationUs: 3_000_000, assetId: voAsset.id }] }
+            : t,
+        ),
+        { id: "trk-img", type: "video", name: "Overlay", clips: [{ id: "img-1", startUs: 0, durationUs: 3_000_000, assetId: imgAsset.id }] },
+      ],
+    });
+
+    // Image-only video track is excluded from caption sources; Main video + Voiceover audio remain.
+    const sources = getCaptionSourceTracks(currentProject());
+    expect(sources.map((t) => t.id)).toEqual(["trk-video", "trk-audio"]);
+    expect(defaultCaptionSourceTrackId(currentProject())).toBe("trk-video");
+
+    await useEditorStore.getState().generateCaptions({ trackId: "trk-video" });
+    expect(currentProject().captionSourceTrackId).toBe("trk-video");
+
+    await useEditorStore.getState().generateCaptions({ trackId: "trk-audio" });
+    expect(currentProject().captionSourceTrackId).toBe("trk-audio");
+    const voCaps = currentProject().tracks.find((t) => t.type === "caption")!.clips;
+    expect(voCaps.every((c) => c.startUs >= 1_000_000 && c.startUs + c.durationUs <= 4_000_000)).toBe(true);
+
+    // Undo restores both the previous captions and the previous captionSourceTrackId.
+    useEditorStore.getState().undo();
+    expect(currentProject().captionSourceTrackId).toBe("trk-video");
+  });
+
+  it("refuses to caption a muted track without wiping existing captions", async () => {
+    await useEditorStore.getState().generateCaptions({ trackId: "trk-video" });
+    const before = currentProject().tracks.find((t) => t.type === "caption")!.clips;
+    expect(before.length).toBeGreaterThan(0);
+
+    useEditorStore.getState().toggleTrackMuted("trk-video");
+    await useEditorStore.getState().generateCaptions({ trackId: "trk-video" });
+    const after = currentProject().tracks.find((t) => t.type === "caption")!.clips;
+    expect(after).toEqual(before);
   });
 });
 
@@ -1370,5 +1569,183 @@ describe("a volume drag is one undo step (INV-HIST-003)", () => {
     expect(depth()).toBe(before + 1);
     useEditorStore.getState().undo();
     expect(currentProject().tracks.flatMap((t) => t.clips).find((c) => c.id === "v1")?.gain).toBeUndefined();
+  });
+});
+
+describe("a caption size drag is one undo step (INV-HIST-003)", () => {
+  it("collapses the slider's stream but keeps separate controls separate", () => {
+    const depth = () => useEditorStore.getState().past.length;
+    const before = depth();
+    for (let i = 0; i < 20; i++) useEditorStore.getState().updateCaptionStyle({ fontSize: 0.03 + i / 1000 });
+    expect(depth()).toBe(before + 1);
+    useEditorStore.getState().updateCaptionStyle({ color: "#ff0000" });
+    expect(depth()).toBe(before + 2);
+  });
+});
+
+describe("edits made while playing are audible (INV-AUDIO-004)", () => {
+  afterEach(() => {
+    useEditorStore.setState({ isPlaying: false });
+    vi.useRealTimers();
+  });
+
+  it("muting a lane reschedules audio; moving a title does not", () => {
+    vi.useFakeTimers();
+    const sync = vi.mocked(previewAudio.sync);
+    useEditorStore.setState({ isPlaying: true, playheadUs: 1_000_000 });
+    sync.mockClear();
+
+    useEditorStore.getState().addHook("Hi");
+    vi.runAllTimers();
+    expect(sync).not.toHaveBeenCalled();
+
+    useEditorStore.getState().toggleTrackMuted("trk-video");
+    vi.advanceTimersByTime(100);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync.mock.calls[0][0].tracks.find((t) => t.id === "trk-video")?.muted).toBe(true);
+  });
+});
+
+describe("locks hold for cut, transitions and library removal (INV-STORE-002)", () => {
+  beforeEach(() => useEditorStore.getState().toggleTrackLocked("trk-video"));
+
+  it("⌘X leaves a clip on a locked lane where it is", () => {
+    useEditorStore.getState().selectClips(["v1"]);
+    useEditorStore.getState().cutSelectedClips();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+  });
+
+  it("a transition cannot be added to a locked lane", () => {
+    useEditorStore.getState().upsertTransition("trk-video", "v1", { type: "crossfade" });
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.transitions ?? []).toHaveLength(0);
+  });
+
+  it("removing a file does not delete its clips from a locked lane", () => {
+    useEditorStore.getState().removeAsset("asset-1");
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+  });
+});
+
+describe("cutting clips offers the way back (INV-HIST-005)", () => {
+  it("raises an Undo that restores them", () => {
+    useEditorStore.getState().selectClips(["v1"]);
+    useEditorStore.getState().cutSelectedClips();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(0);
+    useEditorStore.getState().toasts.at(-1)!.action!.run();
+    expect(currentProject().tracks.find((t) => t.id === "trk-video")!.clips).toHaveLength(1);
+  });
+});
+
+describe("placeholder captions from older projects stay labelled (INV-CAPTION-005)", () => {
+  it("counts them until they are rewritten or regenerated", async () => {
+    useEditorStore.getState().replaceProject({
+      ...currentProject(),
+      tracks: currentProject().tracks.map((t) =>
+        t.type === "caption"
+          ? { ...t, clips: [0, 1].map((i) => ({ id: `old-${i}`, startUs: i * 1e6, durationUs: 1e6, caption: { text: "fake line", words: [], sample: true } })) }
+          : t,
+      ),
+    });
+    expect(countSampleCaptions(currentProject())).toBe(2);
+    useEditorStore.getState().updateCaptionText("old-0", "My real words");
+    expect(countSampleCaptions(currentProject())).toBe(1);
+    await useEditorStore.getState().generateCaptions();
+    expect(countSampleCaptions(currentProject())).toBe(0);
+  });
+});
+
+describe("generating captions from speech (INV-CAPTION-006/007)", () => {
+  const captions = () => currentProject().tracks.find((t) => t.type === "caption")!.clips;
+  const lastToast = () => useEditorStore.getState().toasts.at(-1)!;
+  /** Holds the provider open so the test can act while it is "listening". */
+  function pause() {
+    const real = vi.mocked(transcriptionProvider.transcribe).getMockImplementation()!;
+    let finish!: () => void;
+    const gate = new Promise<void>((ok) => (finish = ok));
+    vi.mocked(transcriptionProvider.transcribe).mockImplementationOnce(async (clips, options) => {
+      options?.onProgress?.({ phase: "loading", ratio: 0.404 });
+      await Promise.race([gate, new Promise((_, no) => options?.signal?.addEventListener("abort", () => no(options.signal!.reason)))]);
+      options?.onProgress?.({ phase: "listening", ratio: 1 });
+      return real(clips, options);
+    });
+    return finish;
+  }
+  const started = () => vi.waitFor(() => expect(useEditorStore.getState().captionProgress).not.toBeNull());
+
+  it("replacing captions says so and can be undone (INV-HIST-005)", async () => {
+    await useEditorStore.getState().generateCaptions();
+    expect(lastToast().message).toBe("5 captions added");
+    useEditorStore.getState().updateCaptionText(captions()[0].id, "My real words");
+    await useEditorStore.getState().generateCaptions();
+    expect(lastToast().message).toMatch(/replaced/);
+    lastToast().action!.run();
+    expect(captions()[0].caption!.text).toBe("My real words");
+  });
+
+  it("puts captions where the footage is now, not where it was when listening began", async () => {
+    const finish = pause();
+    const done = useEditorStore.getState().generateCaptions();
+    await started();
+    // Cut the first two seconds off, then slide what is left to 10s.
+    useEditorStore.getState().trimClip("v1", { newStartUs: 2_000_000, newDurationUs: 3_000_000 });
+    useEditorStore.getState().moveClip("v1", 10_000_000);
+    finish();
+    await done;
+    expect(captions().map((c) => [c.startUs / 1e6, c.caption!.text])).toEqual([[10, "heard 2"], [11, "heard 3"], [12, "heard 4"]]);
+  });
+
+  it("does not interrupt what the user moved on to while it was running", async () => {
+    const finish = pause();
+    const done = useEditorStore.getState().generateCaptions();
+    await started();
+    expect(useEditorStore.getState().captionProgress).toEqual({ phase: "loading", ratio: 0.4 });
+    useEditorStore.getState().setActiveTool("media");
+    useEditorStore.getState().setSelectedClip("v1");
+    useEditorStore.getState().setActiveTool("media");
+    finish();
+    await done;
+    expect(useEditorStore.getState().activeTool).toBe("media");
+    expect(useEditorStore.getState().selectedClipId).toBe("v1");
+  });
+
+  it("cancelling leaves the captions, history and buttons as they were", async () => {
+    await useEditorStore.getState().generateCaptions();
+    const before = captions();
+    const depth = useEditorStore.getState().past.length;
+    const toasts = useEditorStore.getState().toasts.length;
+    pause();
+    const done = useEditorStore.getState().generateCaptions();
+    await started();
+    useEditorStore.getState().cancelCaptions();
+    await done;
+    expect(captions()).toEqual(before);
+    expect(useEditorStore.getState().past).toHaveLength(depth);
+    expect(useEditorStore.getState().toasts).toHaveLength(toasts);
+    expect(useEditorStore.getState()).toMatchObject({ generatingCaptions: false, captionProgress: null });
+  });
+
+  it("does not wipe existing captions when no speech is found", async () => {
+    await useEditorStore.getState().generateCaptions();
+    const before = captions();
+    vi.mocked(transcriptionProvider.transcribe).mockResolvedValueOnce([{ segments: [] }]);
+    await useEditorStore.getState().generateCaptions();
+    expect(captions()).toEqual(before);
+    expect(lastToast().message).toMatch(/^No speech found/);
+  });
+
+  it("says when the model could not be downloaded, rather than a generic failure", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(transcriptionProvider.transcribe).mockRejectedValueOnce(new TranscriptionError("model-unavailable", "Failed to fetch"));
+    await useEditorStore.getState().generateCaptions();
+    expect(lastToast().message).toMatch(/Couldn't download the speech model/);
+    quiet.mockRestore();
+  });
+
+  it("does not listen at all when the clip's sound cannot be read", async () => {
+    vi.mocked(transcriptionProvider.transcribe).mockClear();
+    vi.mocked(mediaLibrary.extractSpeechPcm).mockResolvedValueOnce(null);
+    await useEditorStore.getState().generateCaptions();
+    expect(transcriptionProvider.transcribe).not.toHaveBeenCalled();
+    expect(lastToast().message).toMatch(/^Couldn't read the audio/);
   });
 });

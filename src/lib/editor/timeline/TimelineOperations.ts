@@ -74,32 +74,52 @@ export function moveClip(project: EditorProject, clipId: string, newStartUs: num
   if (f) f.clip.startUs = findClosestFreeStartUs(f.track.clips, newStartUs, f.clip.durationUs, f.clip.id);
 }
 
-export function trimClip(project: EditorProject, clipId: string, opts: { newStartUs?: number; newDurationUs?: number }): void {
+export interface TrimRequest { newStartUs?: number; newDurationUs?: number }
+
+/**
+ * Where a trim actually lands, given the clip's neighbours and its footage.
+ *
+ * Shared by the commit and by both drag previews, so a handle stops under the
+ * pointer where the clip will stop, instead of springing back on release.
+ * → INV-TIME-003
+ */
+export function resolveTrim(clips: TimelineClip[], clip: TimelineClip, opts: TrimRequest): { startUs: number; durationUs: number } {
+  const hasSource = clip.sourceStartUs !== undefined && clip.sourceDurationUs !== undefined;
+  let startUs = clip.startUs, durationUs = clip.durationUs;
+
+  if (opts.newStartUs !== undefined) {
+    const prevEnd = clips.reduce((max, o) => (o.id === clip.id || o.startUs >= clip.startUs ? max : Math.max(max, o.startUs + o.durationUs)), 0);
+    // Without the footage bound, pulling the head of an untrimmed clip left
+    // slid the whole clip along the lane instead of stopping.
+    const earliest = Math.max(prevEnd, hasSource ? clip.startUs - clip.sourceStartUs! : 0);
+    startUs = Math.max(earliest, Math.min(Math.round(opts.newStartUs), clip.startUs + clip.durationUs - MIN_CLIP_DURATION_US));
+    durationUs = clip.startUs + clip.durationUs - startUs;
+  }
+
+  if (opts.newDurationUs !== undefined) {
+    // With a new head, the pair describes an END. Measuring the duration from
+    // a head that got clamped would push the tail out past where it was.
+    const endUs = Math.round((opts.newStartUs ?? clip.startUs) + opts.newDurationUs);
+    const nextStart = clips.reduce((min, o) => (o.id === clip.id || o.startUs <= clip.startUs ? min : Math.min(min, o.startUs)), Infinity);
+    const sourceEnd = hasSource ? clip.startUs + clip.sourceDurationUs! : Infinity;
+    durationUs = Math.max(MIN_CLIP_DURATION_US, Math.min(endUs, nextStart, sourceEnd) - startUs);
+  }
+  return { startUs, durationUs };
+}
+
+export function trimClip(project: EditorProject, clipId: string, opts: TrimRequest): void {
   const f = findClip(project, clipId);
   if (!f) return;
   const { clip, track } = f;
   const oldStart = clip.startUs;
-  const hasSource = clip.sourceStartUs !== undefined && clip.sourceDurationUs !== undefined;
-
-  if (opts.newStartUs !== undefined) {
-    let delta = clamp(Math.round(opts.newStartUs) - clip.startUs, -clip.startUs, clip.durationUs - MIN_CLIP_DURATION_US);
-    const prevEnd = track.clips.reduce((max, o) => (o.id === clip.id || o.startUs >= oldStart ? max : Math.max(max, o.startUs + o.durationUs)), 0);
-    delta = Math.max(delta, prevEnd - clip.startUs);
-    if (hasSource) {
-      const sd = clamp(delta, -clip.sourceStartUs!, clip.sourceDurationUs! - MIN_CLIP_DURATION_US);
-      clip.sourceStartUs = Math.max(0, clip.sourceStartUs! + sd);
-      clip.sourceDurationUs = clip.sourceDurationUs! - sd;
-    }
-    clip.startUs += delta;
-    clip.durationUs -= delta;
+  const next = resolveTrim(track.clips, clip, opts);
+  if (clip.sourceStartUs !== undefined && clip.sourceDurationUs !== undefined) {
+    const shift = next.startUs - oldStart;
+    clip.sourceStartUs += shift;
+    clip.sourceDurationUs -= shift;
   }
-
-  if (opts.newDurationUs !== undefined) {
-    let dur = Math.max(MIN_CLIP_DURATION_US, Math.round(opts.newDurationUs));
-    const nextStart = track.clips.reduce((min, o) => (o.id === clip.id || o.startUs <= clip.startUs ? min : Math.min(min, o.startUs)), Infinity);
-    if (Number.isFinite(nextStart)) dur = Math.min(dur, Math.max(MIN_CLIP_DURATION_US, nextStart - clip.startUs));
-    clip.durationUs = hasSource && clip.sourceDurationUs !== undefined ? Math.min(dur, clip.sourceDurationUs) : dur;
-  }
+  clip.startUs = next.startUs;
+  clip.durationUs = next.durationUs;
 
   if (clip.caption) {
     const shift = clip.startUs - oldStart;
@@ -150,6 +170,96 @@ export function deleteClip(project: EditorProject, clipId: string): boolean {
   return false;
 }
 
+/** The lane the video is cut on: the first video lane, labelled "Main video" in the gutter. */
+export const mainVideoTrack = (project: Pick<EditorProject, "tracks">): TimelineTrack | undefined =>
+  project.tracks.find((t) => t.type === "video");
+
+export interface DeleteResult {
+  /** Captions that went with the footage they were transcribed from. */
+  captionsRemoved: number;
+  /** Total time taken out of the timeline; 0 when nothing on the main lane was deleted. */
+  closedUs: number;
+  /** Where a moment on the old timeline now sits, so the playhead can stay on its frame. */
+  mapTime(us: number): number;
+}
+
+/**
+ * Deletes clips and closes the holes that leaves. → INV-TIME-004
+ *
+ * Only the main video lane ripples: it is the spine everything else is timed to,
+ * whereas closing up after a deleted caption or song would drag the rest out of
+ * sync. A hole is exactly the deleted clip's span, so gaps the user made on
+ * purpose survive. Clips on other lanes that start after the hole follow the
+ * footage; one that starts before it (a music bed) stays whole.
+ *
+ * Captions belong to the footage they were transcribed from. Those spoken in a
+ * deleted clip go with it; when they came from another lane (a voiceover) they
+ * follow that lane's clips instead of the picture.
+ *
+ * Locked lanes are never touched.
+ */
+export function deleteClips(project: EditorProject, clipIds: Iterable<string>): DeleteResult {
+  const ids = new Set(clipIds);
+  const main = mainVideoTrack(project);
+  const source = project.tracks.find((t) => t.id === project.captionSourceTrackId) ?? main;
+  const endOf = (c: TimelineClip) => c.startUs + c.durationUs;
+  const midOf = (c: TimelineClip) => c.startUs + c.durationUs / 2;
+
+  const holes = (main && !main.locked ? main.clips.filter((c) => ids.has(c.id)) : [])
+    .map((c) => ({ startUs: c.startUs, endUs: endOf(c) }))
+    .sort((a, b) => a.startUs - b.startUs);
+  const mapTime = (us: number) =>
+    us - holes.reduce((cut, h) => cut + Math.max(0, Math.min(us, h.endUs) - h.startUs), 0);
+
+  // Lanes keep their order and never overlap: a clip that would land on its
+  // predecessor queues behind it. That is never later than where it started.
+  const closeUp = (clips: TimelineClip[], target: (c: TimelineClip) => number) => {
+    let freeUs = 0;
+    for (const c of [...clips].sort((a, b) => a.startUs - b.startUs)) {
+      c.startUs = Math.max(target(c), Math.min(freeUs, c.startUs));
+      freeUs = endOf(c);
+    }
+  };
+
+  // Read before anything moves: each caption's source clip, and where that clip was.
+  const sourceSpans = (source?.clips ?? []).map((clip) => ({ clip, startUs: clip.startUs, endUs: endOf(clip) }));
+  const spokenIn = (c: TimelineClip) => sourceSpans.find((s) => midOf(c) >= s.startUs && midOf(c) < s.endUs);
+  let captionsRemoved = 0;
+
+  const captionLanes = project.tracks.filter((t) => t.type === "caption" && !t.locked);
+  for (const lane of project.tracks) {
+    if (lane.locked || captionLanes.includes(lane)) continue;
+    const kept = lane.clips.filter((c) => !ids.has(c.id));
+    if (lane.transitions?.length && kept.length < lane.clips.length) {
+      // A crossfade into or out of the deleted clip must not reappear between
+      // the two strangers that now touch.
+      const orphaned = new Set(lane.clips.flatMap((c) =>
+        ids.has(c.id) ? [c.id, ...lane.clips.filter((p) => endOf(p) === c.startUs).map((p) => p.id)] : []));
+      lane.transitions = lane.transitions.filter((tr) => !orphaned.has(tr.afterClipId));
+    }
+    lane.clips = kept;
+    if (holes.length) closeUp(kept, (c) => mapTime(c.startUs));
+  }
+
+  for (const lane of captionLanes) {
+    const kept = lane.clips.filter((c) => {
+      if (ids.has(c.id)) return false;
+      const spoken = spokenIn(c);
+      if (!spoken || !ids.has(spoken.clip.id) || source?.locked) return true;
+      captionsRemoved++;
+      return false;
+    });
+    lane.clips = kept;
+    if (!holes.length) continue;
+    closeUp(kept, (c) => {
+      const spoken = spokenIn(c);
+      return spoken ? c.startUs + spoken.clip.startUs - spoken.startUs : mapTime(c.startUs);
+    });
+  }
+
+  return { captionsRemoved, closedUs: holes.reduce((n, h) => n + h.endUs - h.startUs, 0), mapTime };
+}
+
 export function mergeCaptionClips(project: EditorProject, clipAId: string, clipBId: string): boolean {
   if (!canMergeCaptions(project, clipAId, clipBId)) return false;
   const a = findClip(project, clipAId)!, b = findClip(project, clipBId)!;
@@ -158,6 +268,7 @@ export function mergeCaptionClips(project: EditorProject, clipAId: string, clipB
   first.caption = {
     text: `${first.caption!.text} ${second.caption!.text}`.trim(),
     words: [...first.caption!.words.map((w) => ({ ...w })), ...(second.caption!.words ?? [])],
+    ...(first.caption!.sample || second.caption!.sample ? { sample: true } : {}),
   };
   deleteClip(project, second.id);
   return true;
@@ -244,6 +355,9 @@ export function reconcileCaptionWords(
   const tokens = newText.split(/\s+/).filter(Boolean);
   if (!tokens.length) return [];
   if (!words.length) return tokens.map((text, i) => ({ text, startUs: i * 300_000, endUs: (i + 1) * 300_000 }));
+  // Same number of words means words were corrected in place, not moved: a
+  // fixed typo is still spoken when the typo was.
+  if (tokens.length === words.length) return tokens.map((text, i) => ({ ...words[i], text }));
   const out: Array<{ text: string; startUs: number; endUs: number }> = [];
   let cursor = 0;
   for (const token of tokens) {

@@ -66,7 +66,7 @@ export default function InspectorSidebar() {
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5">
           {found ? (
-            <InspectorContent showCaptionGlobals />
+            <InspectorContent showCaptionGlobals hideOverlayHeader />
           ) : (
             <ProjectCanvasInspector />
           )}

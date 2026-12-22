@@ -45,7 +45,7 @@ vi.mock("@/lib/editor/services/mediaLibrary", () => ({
       filmstrips: {},
       waveforms: {},
     })),
-    extractWavBlob: vi.fn(async () => null),
+    extractSpeechPcm: vi.fn(async () => null),
   },
 }));
 
@@ -92,6 +92,8 @@ vi.mock("@/lib/editor/persistence/ProjectRepository", () => ({
 }));
 
 import { useEditorStore } from "@/lib/stores/editorStore";
+import { mediaLibrary } from "@/lib/editor/services/mediaLibrary";
+import { projectRepository } from "@/lib/editor/persistence/ProjectRepository";
 import { createEmptyProject } from "@/lib/editor/model/defaults";
 
 beforeEach(() => {
@@ -209,5 +211,85 @@ describe("Projects Home and dedicated edit sessions", () => {
     expect(useEditorStore.getState().project.aspectRatio).toBe("9:16");
     useEditorStore.getState().undo();
     expect(useEditorStore.getState().project.canvas.backgroundColor).toBe("#000000");
+  });
+});
+
+describe("work the browser could not store is never lost quietly (INV-PERSIST-002)", () => {
+  const video = (name: string) => new File(["bytes"], name, { type: "video/mp4" });
+
+  it("Projects does not throw away an edit whose save was refused, unless told to", async () => {
+    useEditorStore.getState().addHook("Unsaved");
+    vi.mocked(projectRepository.save).mockRejectedValueOnce(new Error("QuotaExceededError"));
+    await useEditorStore.getState().returnToProjects();
+
+    const s = useEditorStore.getState();
+    expect(s.view).toBe("editor");
+    expect(s.saveState).toBe("error");
+    expect(s.toasts.at(-1)?.action?.label).toBe("Leave anyway");
+
+    vi.mocked(projectRepository.save).mockRejectedValueOnce(new Error("QuotaExceededError"));
+    await useEditorStore.getState().returnToProjects({ discardUnsaved: true });
+    expect(useEditorStore.getState().view).toBe("home");
+  });
+
+  it("a video that didn't fit in storage is flagged, and ⌘S retries it", async () => {
+    vi.mocked(mediaLibrary.persist).mockRejectedValueOnce(new Error("QuotaExceededError"));
+    await useEditorStore.getState().importFiles([video("huge.mp4")]);
+    await vi.waitFor(() => expect(useEditorStore.getState().unstoredAssetIds).toEqual(["asset-huge.mp4"]));
+    expect(useEditorStore.getState().toasts.at(-1)?.message).toMatch(/storage is full/);
+
+    await useEditorStore.getState().saveNow();
+    expect(useEditorStore.getState().unstoredAssetIds).toEqual([]);
+  });
+
+  it("a file that can't be read back stays referenced by the project", async () => {
+    const id = useEditorStore.getState().project.id;
+    await useEditorStore.getState().importFiles([video("a.mp4")]);
+    await useEditorStore.getState().returnToProjects();
+    vi.mocked(mediaLibrary.restoreAssets).mockImplementationOnce(async (assets) => ({
+      assets, missingIds: assets.map((a) => a.id), filmstrips: {}, waveforms: {},
+    }));
+    await useEditorStore.getState().openProject(id);
+    expect(useEditorStore.getState().missingAssetIds).toEqual(["asset-a.mp4"]);
+    await useEditorStore.getState().saveNow();
+    expect(savedProjects.get(id)?.mediaAssets.map((a) => a.id)).toEqual(["asset-a.mp4"]);
+  });
+});
+
+describe("slow work stays with the project that started it (INV-STORE-007)", () => {
+  it("an import that finishes after leaving doesn't land in the next project", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((r) => { finish = r; });
+    vi.mocked(mediaLibrary.importFile).mockImplementationOnce(async (file) => {
+      await gate;
+      registeredFiles.add("asset-slow");
+      return { id: "asset-slow", name: file.name, type: "video", mimeType: "video/mp4", sizeBytes: 1, metadata: { durationUs: 1e6, hasAudio: false } } as never;
+    });
+    const pending = useEditorStore.getState().addMainVideo([new File(["x"], "slow.mp4", { type: "video/mp4" })]);
+    await useEditorStore.getState().returnToProjects();
+    await useEditorStore.getState().createNewProject({ name: "Next" });
+    finish();
+    await pending;
+
+    expect(useEditorStore.getState().project.name).toBe("Next");
+    expect(useEditorStore.getState().project.mediaAssets).toHaveLength(0);
+    expect(registeredFiles.has("asset-slow")).toBe(false);
+  });
+});
+
+describe("a drop that can't be read leaves nothing behind (INV-STORE-008)", () => {
+  it("removes the empty project and keeps the message saying why", async () => {
+    await useEditorStore.getState().returnToProjects();
+    const before = savedProjects.size;
+    vi.mocked(mediaLibrary.importFile).mockRejectedValueOnce(new Error("This file can't be read."));
+
+    const id = await useEditorStore.getState().createProjectFromFiles([new File(["x"], "broken.mp4", { type: "video/mp4" })]);
+
+    expect(id).toBeNull();
+    const s = useEditorStore.getState();
+    expect(s.view).toBe("home");
+    expect(savedProjects.size).toBe(before);
+    expect(s.projectSummaries.some((p) => p.name === "broken")).toBe(false);
+    expect(s.toasts.map((t) => t.message)).toContain("This file can't be read.");
   });
 });

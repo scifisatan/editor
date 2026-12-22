@@ -30,7 +30,7 @@ Five layers. **Imports point downward only** (`INV-LAYER-001`).
 │  editor/services/  commandHistory · mediaLibrary · previewAudio       │
 │  editor/persistence/  ProjectRepository (IndexedDB)                   │
 │  editor/playback/  PlaybackController (the clock)                     │
-│  editor/ai/  transcription · content  (provider-shaped, local mocks)  │
+│  editor/ai/  transcription (Whisper) · content (mock)                 │
 │  media/  MediaEngine · SequentialFrameReader · FrameCache ·           │
 │          capability · errors · audioMix · export/                     │
 ├─ L1  pure transforms ─────────────────────────────────────────────────┤
@@ -168,9 +168,11 @@ that exist for the current selection kind, so "Split on a text clip" is not
 disabled — it is unrepresentable. Keep that.
 
 **Provider-shaped AI.** `editor/ai/transcription.ts` and `content.ts` are
-interfaces satisfied today by deterministic local mocks. This is what makes the
-AI features testable and offline-reproducible. A real provider swaps in behind
-the same interface; do not let provider details leak into the store.
+interfaces. Captions are real: `whisperProvider.ts` runs Whisper in
+`transcribe.worker.ts`, with the pure parts (what to listen to, how words become
+captions) in `speech.ts` → D-012. Hooks and CTAs are still a deterministic local
+mock. Tests stand in a fake for either; do not let provider details leak into
+the store.
 
 **Command objects, not diffs.** `EditorCommand` is `{ label, coalesceKey?,
 apply(draft) }`. History clones then applies. Coalescing is opt-in per command

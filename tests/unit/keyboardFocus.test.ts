@@ -6,7 +6,7 @@
  * every key.
  */
 import { describe, expect, it } from "vitest";
-import { fieldOwnsKey } from "@/components/editor/keyboardFocus";
+import { chordKeepsPlainShortcut, fieldOwnsKey } from "@/components/editor/keyboardFocus";
 
 const key = (k: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean }> = {}) => ({
   key: k,
@@ -48,5 +48,14 @@ describe("who owns a keystroke", () => {
 
   it("owns nothing when nothing is focused", () => {
     expect(fieldOwnsKey(null, key("z", { metaKey: true }))).toBe(false);
+  });
+});
+
+describe("a ⌘ chord is not its bare letter (INV-UI-005)", () => {
+  it("⌘S, ⌘B, ⌘N never run the S, B or N shortcut", () => {
+    for (const k of ["s", "b", "n", "q", "w", "m", " "]) expect(chordKeepsPlainShortcut(k)).toBe(false);
+  });
+  it("navigation and delete keys keep working with a modifier held", () => {
+    for (const k of ["ArrowLeft", "ArrowRight", "Home", "End", "Delete", "Backspace"]) expect(chordKeepsPlainShortcut(k)).toBe(true);
   });
 });

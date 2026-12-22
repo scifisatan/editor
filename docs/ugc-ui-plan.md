@@ -30,11 +30,13 @@ Preserve the current renderer, project format, history, persistence, and export.
 Reuse the existing UI primitives, icons, colors, and timeline implementation.
 This is an interaction and layout improvement, not a visual rebrand.
 
-**Deferred:** real transcription, new caption timing/style capabilities, audio
-ducking/fades/looping, stock libraries, ripple edits and source attachments,
+**Deferred:** new caption timing/style capabilities, audio
+ducking/fades/looping, stock libraries, source attachments,
 saved creator templates, new render effects, store rewrites, a full browser
 control plane, and a second timeline engine. Do not add controls for these.
-Existing mock transcription must remain honestly identified.
+(Real transcription and closing gaps on delete were on this list; both shipped
+2026-12-22 → D-012, `INV-TIME-004`.) Placeholder captions in older projects must
+stay honestly identified.
 
 ## Design contract
 

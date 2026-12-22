@@ -62,31 +62,88 @@ export function computeResizeDimensions(
   };
 }
 
+let scratchCanvas: OffscreenCanvas | null = null;
+let scratchCtx: OffscreenCanvasRenderingContext2D | null = null;
+let scratchCtor: typeof OffscreenCanvas | null = null;
+
+function drawRotatedSampleToBitmap(
+  sample: import("mediabunny").VideoSample,
+  targetW: number,
+  targetH: number,
+  resizeQuality: ResizeQuality,
+): ImageBitmap | null {
+  if (typeof OffscreenCanvas === "undefined") return null;
+  if (!scratchCanvas || !scratchCtx || scratchCtor !== OffscreenCanvas) {
+    scratchCanvas = new OffscreenCanvas(targetW, targetH);
+    scratchCtx = scratchCanvas.getContext("2d");
+    scratchCtor = OffscreenCanvas;
+  } else if (scratchCanvas.width !== targetW || scratchCanvas.height !== targetH) {
+    scratchCanvas.width = targetW;
+    scratchCanvas.height = targetH;
+  }
+  if (!scratchCtx || typeof scratchCanvas.transferToImageBitmap !== "function") {
+    return null;
+  }
+  try {
+    if (resizeQuality === "pixelated") {
+      scratchCtx.imageSmoothingEnabled = false;
+    } else {
+      scratchCtx.imageSmoothingEnabled = true;
+      scratchCtx.imageSmoothingQuality = resizeQuality;
+    }
+    if (sample.hasAlpha) {
+      scratchCtx.clearRect(0, 0, targetW, targetH);
+    }
+    sample.draw(scratchCtx, 0, 0, targetW, targetH);
+    return scratchCanvas.transferToImageBitmap();
+  } catch (err) {
+    scratchCanvas = null;
+    scratchCtx = null;
+    scratchCtor = null;
+    throw err;
+  }
+}
+
 export async function videoSampleToBitmap(
   sample: import("mediabunny").VideoSample,
   maxDimension?: number,
   resizeQuality: ResizeQuality = "medium",
 ): Promise<ImageBitmap> {
-  const source = sample.toCanvasImageSource();
-  try {
-    const resize = computeResizeDimensions(
-      sample.displayWidth || 0,
-      sample.displayHeight || 0,
-      maxDimension,
-    );
-    if (resize) {
-      return await createImageBitmap(source as ImageBitmapSource, {
-        resizeWidth: resize.resizeWidth,
-        resizeHeight: resize.resizeHeight,
-        resizeQuality,
-      });
-    }
-    return await createImageBitmap(source as ImageBitmapSource);
-  } finally {
-    if (typeof VideoFrame !== "undefined" && source instanceof VideoFrame) {
-      source.close();
-    }
+  const dispW = sample.displayWidth || sample.codedWidth || 0;
+  const dispH = sample.displayHeight || sample.codedHeight || 0;
+  const resize = computeResizeDimensions(dispW, dispH, maxDimension);
+  const rotation = (((sample.rotation ?? 0) % 360) + 360) % 360;
+
+  if (rotation !== 0 && dispW > 0 && dispH > 0) {
+    // WebCodecs decodes frames in raw sensor/coded orientation; container
+    // rotation metadata lives on `sample.rotation` and is ignored by
+    // `createImageBitmap(videoFrame)`. Bake the rotation (and any preview
+    // downscale) via `sample.draw()` on a worker-safe OffscreenCanvas so both
+    // preview and export composite an upright ImageBitmap with display
+    // dimensions matching `asset.metadata.width × height` (INV-DECODE-004).
+    const targetW = Math.max(1, Math.round(resize ? resize.resizeWidth : dispW));
+    const targetH = Math.max(1, Math.round(resize ? resize.resizeHeight : dispH));
+    const rotated = drawRotatedSampleToBitmap(sample, targetW, targetH, resizeQuality);
+    if (rotated) return rotated;
   }
+
+  const source = sample.toCanvasImageSource();
+  const unrotatedResize =
+    rotation % 180 === 0
+      ? resize
+      : computeResizeDimensions(
+          sample.codedWidth || dispH,
+          sample.codedHeight || dispW,
+          maxDimension,
+        );
+  if (unrotatedResize) {
+    return await createImageBitmap(source as ImageBitmapSource, {
+      resizeWidth: unrotatedResize.resizeWidth,
+      resizeHeight: unrotatedResize.resizeHeight,
+      resizeQuality,
+    });
+  }
+  return await createImageBitmap(source as ImageBitmapSource);
 }
 
 export class SequentialFrameReader {

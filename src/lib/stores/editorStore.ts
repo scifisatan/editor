@@ -13,19 +13,29 @@ import { mediaLibrary } from "../editor/services/mediaLibrary";
 import { previewAudio } from "../editor/services/previewAudio";
 import {
   addClipToTrack, addClipToTrackById, addTrack as opAddTrack, canMergeCaptions, canSplitAt,
-  deleteClip as opDeleteClip, findFreeStartUs, mergeCaptionClips as opMergeCaptions,
+  deleteClips as opDeleteClips, findFreeStartUs, mergeCaptionClips as opMergeCaptions,
   moveClip as opMoveClip, moveClipToTrack as opMoveClipToTrack, resolveGroupMoveUs,
   moveTrackWithinGroup as opMoveTrackWithinGroup, reconcileCaptionWords,
   removeTrack as opRemoveTrack, renameTrack as opRenameTrack, splitClipAt,
-  trimClip as opTrimClip, trimClipToSide as opTrimClipToSide,
+  trimClip as opTrimClip, trimClipToSide as opTrimClipToSide, type DeleteResult,
 } from "../editor/timeline/TimelineOperations";
 import { copyClips, pasteClips as opPasteClips, type TimelineClipboard } from "../editor/timeline/TimelineClipboard";
-import { findClip, projectDurationUs, summarizeProject, type ProjectSummary } from "../editor/timeline/TimelineEngine";
+import {
+  clipHasCaptionableAudio,
+  defaultCaptionSourceTrackId,
+  findClip,
+  projectDurationUs,
+  summarizeProject,
+  type ProjectSummary,
+} from "../editor/timeline/TimelineEngine";
 export type { ProjectSummary };
+import { placeTranscripts } from "../editor/timeline/captionPlacement";
 import { clampZoom } from "../editor/timeline/TimelineViewport";
-import { transcriptionProvider } from "../editor/ai/transcription";
+import { TranscriptionError, type ClipAudio, type TranscriptionProgress } from "../editor/ai/transcription";
+import { transcriptionProvider } from "../editor/ai/whisperProvider";
 import { contentProvider } from "../editor/ai/content";
 import { mediaRepository, projectRepository } from "../editor/persistence/ProjectRepository";
+import { collectAudioEvents } from "../media/audioMix";
 import { detectCapabilities } from "../media/capability";
 import {
   assetImportCompleted, assetImportFailed, assetImportStarted, captionsMerged, clipAdded,
@@ -44,6 +54,7 @@ export interface PhantomLane { trackType: "video" | "audio"; startUs: number; du
 export interface TimelineDragPreview { clipId: string; sourceTrackId: string; targetTrackId: string; startUs: number; durationUs: number; label: string }
 
 export type AppView = "home" | "editor";
+export interface GenerateCaptionsOptions { trackId?: string; language?: string }
 
 export interface EditorUIState {
   view: AppView;
@@ -59,6 +70,10 @@ export interface EditorUIState {
   isExporting: boolean;
   toasts: Toast[];
   saveState: SaveState;
+  /** Imported files the browser refused to store: gone after a reload. */
+  unstoredAssetIds: string[];
+  /** Assets of the open project whose file could not be read back. */
+  missingAssetIds: string[];
   lastSavedAt: number | null;
   layoutMode: LayoutMode;
   dropTargetTrackId: string | null;
@@ -82,7 +97,9 @@ export interface EditorStore extends EditorUIState {
   loaded: boolean;
   browserSupported: boolean;
   generatingCaptions: boolean;
-  captionMockNotice: boolean;
+  generatingCaptionTrackId: string | null;
+  /** null until there is something to measure. */
+  captionProgress: TranscriptionProgress | null;
   filmstrips: Record<string, string[]>;
   waveforms: Record<string, Float32Array>;
   clipboard: TimelineClipboard | null;
@@ -92,14 +109,17 @@ export interface EditorStore extends EditorUIState {
   resetToNewProject(): void;
   replaceProject(project: EditorProject): void;
   refreshProjects(): Promise<void>;
-  returnToProjects(): Promise<void>;
+  returnToProjects(options?: { discardUnsaved?: boolean }): Promise<void>;
   createNewProject(options?: { name?: string; aspectRatio?: AspectRatioId }): Promise<string>;
-  createProjectFromFiles(files: FileList | File[], aspectRatio?: AspectRatioId): Promise<string>;
+  /** Resolves null when nothing could be imported: no project is left behind. */
+  createProjectFromFiles(files: FileList | File[], aspectRatio?: AspectRatioId): Promise<string | null>;
   openProject(id: string): Promise<void>;
   duplicateProject(id: string, options?: { open?: boolean }): Promise<string | null>;
   deleteProject(id: string): Promise<void>;
   renameProjectById(id: string, name: string): Promise<void>;
   execute(command: EditorCommand): void;
+  /** Writes the open project immediately instead of waiting for the autosave debounce. */
+  saveNow(): Promise<void>;
   undo(): void;
   redo(): void;
   canUndo(): boolean;
@@ -175,7 +195,8 @@ export interface EditorStore extends EditorUIState {
   duplicateSelectedClips(): void;
   trimSelectionToSide(keep: "left" | "right"): void;
 
-  generateCaptions(language?: string): Promise<void>;
+  generateCaptions(options?: string | GenerateCaptionsOptions): Promise<void>;
+  cancelCaptions(): void;
   setCaptionStyle(styleId: string): void;
   updateCaptionStyle(patch: Partial<CaptionStyle>): void;
 
@@ -238,7 +259,8 @@ function upsertSummary(summaries: ProjectSummary[], project: EditorProject): Pro
   const next = summarizeProject(project);
   return [next, ...summaries.filter((s) => s.id !== project.id)].sort((a, b) => b.updatedAt - a.updatedAt);
 }
-async function flushAutosave(): Promise<void> {
+/** Resolves false when the write was refused, so callers can avoid discarding the only copy. */
+async function flushAutosave(): Promise<boolean> {
   if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
   const { project } = useEditorStore.getState();
   try {
@@ -248,28 +270,50 @@ async function flushAutosave(): Promise<void> {
       lastSavedAt: Date.now(),
       projectSummaries: upsertSummary(s.projectSummaries, project),
     }));
-  } catch { /* non-fatal when IndexedDB is unavailable */ }
+    return true;
+  } catch (err) {
+    console.warn("[autosave] flush failed", err);
+    useEditorStore.setState({ saveState: "error" });
+    return false;
+  }
+}
+/** Stores an imported file, recording the ones the browser refuses. → INV-PERSIST-002 */
+async function persistAsset(asset: MediaAsset): Promise<boolean> {
+  try {
+    await mediaLibrary.persist(asset);
+    useEditorStore.setState((s) => ({ unstoredAssetIds: s.unstoredAssetIds.filter((id) => id !== asset.id) }));
+    return true;
+  } catch (err) {
+    console.warn("[persist] media write refused", asset.name, err);
+    useEditorStore.setState((s) => ({ unstoredAssetIds: [...new Set([...s.unstoredAssetIds, asset.id])] }));
+    return false;
+  }
+}
+async function autosaveNow(): Promise<void> {
+  if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+  try {
+    const { project } = useEditorStore.getState();
+    await projectRepository.save(project);
+    useEditorStore.setState((s) => ({
+      // An edit made while this write was in flight has re-armed the timer.
+      saveState: autosaveTimer ? "saving" : "saved",
+      lastSavedAt: Date.now(),
+      projectSummaries: upsertSummary(s.projectSummaries, project),
+    }));
+  } catch (err) {
+    console.warn("[autosave] failed", err);
+    useEditorStore.setState({ saveState: "error" });
+  }
 }
 function scheduleAutosave(): void {
   if (autosaveTimer) clearTimeout(autosaveTimer);
   useEditorStore.setState({ saveState: "saving" });
-  autosaveTimer = setTimeout(async () => {
-    autosaveTimer = null;
-    try {
-      const { project } = useEditorStore.getState();
-      await projectRepository.save(project);
-      useEditorStore.setState((s) => ({
-        saveState: "saved",
-        lastSavedAt: Date.now(),
-        projectSummaries: upsertSummary(s.projectSummaries, project),
-      }));
-    } catch (err) {
-      console.warn("[autosave] failed", err);
-      useEditorStore.setState({ saveState: "error" });
-    }
-  }, 900);
+  autosaveTimer = setTimeout(() => { autosaveTimer = null; void autosaveNow(); }, 900);
 }
 
+const withCaptions = (n: number) => (n ? ` and ${n} ${n === 1 ? "caption" : "captions"}` : "");
+/** Set while captions are being generated. */
+let captionJob: AbortController | null = null;
 const undoAction = (get: () => EditorStore): ToastAction => {
   const depth = get().past.length;
   return { label: "Undo", run: () => { if (get().past.length === depth) get().undo(); } };
@@ -280,22 +324,46 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     if (trackOfClip(get().project, clipId)?.locked) return;
     get().execute({ label, coalesceKey, apply(draft) { const f = findClip(draft, clipId); if (f) apply(draft, f.clip); } });
   };
+  /** One undo step: the clips, the captions spoken in them, and the hole they leave.
+   *  The playhead stays on the frame it was showing. → INV-TIME-004 */
+  const deleteAndCloseGaps = (label: string, clipIds: string[], alsoApply?: (draft: EditorProject) => void): number => {
+    let result: DeleteResult | undefined;
+    get().execute({ label, apply(draft) { result = opDeleteClips(draft, clipIds); alsoApply?.(draft); } });
+    const { project, playheadUs } = get();
+    if (result?.closedUs) playbackController.seekTo(result.mapTime(playheadUs));
+    const surviving = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    set((s) => {
+      const selectedClipIds = s.selectedClipIds.filter((id) => surviving.has(id));
+      return { selectedClipIds, selectedClipId: s.selectedClipId && surviving.has(s.selectedClipId) ? s.selectedClipId : (selectedClipIds[0] ?? null) };
+    });
+    return result?.captionsRemoved ?? 0;
+  };
   const toggleTrackFlag = (trackId: string, flag: "muted" | "hidden" | "locked", label: string) =>
     get().execute({ label, apply(draft) { const t = draft.tracks.find((tr) => tr.id === trackId); if (t) t[flag] = !t[flag]; } });
   const addOverlay = (kind: "hook" | "cta" | "text", text: string) => {
     const preset = OVERLAY_PRESETS[kind];
     textAdded(kind);
     const playheadUs = get().playheadUs;
+    let addedId: string | null = null;
     get().execute({
       label: preset.label,
       apply(draft) {
         const startUs = kind === "hook" ? 0 : kind === "cta" ? Math.max(0, projectDurationUs(draft) - 3_000_000) : Math.max(0, Math.round(playheadUs));
+        addedId = uid(`${kind}-`);
         addClipToTrack(draft, kind, {
-          id: uid(`${kind}-`), startUs, durationUs: 3_000_000,
-          overlay: { text, position: { x: 0.5, y: preset.y }, style: { ...preset.style }, animation: "pop-in", maxWidth: 0.86 },
+          id: addedId, startUs, durationUs: 3_000_000,
+          overlay: {
+            text,
+            position: { x: 0.5, y: preset.y },
+            style: { ...preset.style },
+            // Plain text lands at the playhead, so no fade-in keeps it visible immediately.
+            animation: kind === "text" ? "none" : "pop-in",
+            maxWidth: 0.86,
+          },
         });
       },
     });
+    if (addedId) set({ selectedClipId: addedId, selectedClipIds: [addedId] });
   };
   const resetView = (project: EditorProject) => {
     history.reset(project);
@@ -317,7 +385,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     project: history.current, past: [], future: [], projectSummaries: [], loaded: false, browserSupported: true,
     selectedClipId: null, selectedClipIds: [], playheadUs: 0, zoom: 60, layoutMode: "flexible",
     isPlaying: false, workspaceOpen: true, inspectorOpen: true, activeTool: "media", textKind: "headline", isExporting: false,
-    toasts: [], saveState: "idle", lastSavedAt: null, generatingCaptions: false, captionMockNotice: false,
+    toasts: [], unstoredAssetIds: [], missingAssetIds: [], saveState: "idle", lastSavedAt: null, generatingCaptions: false, generatingCaptionTrackId: null, captionProgress: null,
     filmstrips: {}, waveforms: {}, dropTargetTrackId: null, timelineDragPreview: null, groupDragDeltaUs: null,
     phantomLane: null, draggingAssetId: null, collapsedTrackIds: [], importQueue: null,
     snapEnabled: true, activeSnapUs: null, clipboard: null, loopPlayback: false, mobileSheetPanel: null,
@@ -344,22 +412,30 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       } catch { /* ignore when IDB unavailable */ }
     },
 
-    async returnToProjects() {
+    async returnToProjects(options) {
       playbackController.pause();
       previewAudio.stop();
-      if (get().view === "editor") await flushAutosave();
+      // Leaving drops the in-memory project. If it couldn't be written, that
+      // was the only copy, so the user decides. → INV-PERSIST-002
+      if (get().view === "editor" && !(await flushAutosave()) && !options?.discardUnsaved) {
+        get().showToast("Couldn't save your latest changes.", { label: "Leave anyway", run: () => void get().returnToProjects({ discardUnsaved: true }) });
+        return;
+      }
       const summaries = await projectRepository.listSummaries().catch(() => get().projectSummaries);
       const updatedSummaries = get().view === "editor" ? upsertSummary(summaries, get().project) : summaries;
       history.reset(createEmptyProject());
       releaseUnreachableAssets();
       set({
         view: "home",
+        saveState: "idle",
         projectSummaries: updatedSummaries,
         selectedClipId: null,
         selectedClipIds: [],
         playheadUs: 0,
         filmstrips: {},
         waveforms: {},
+        unstoredAssetIds: [],
+        missingAssetIds: [],
         toasts: [],
         mobileSheetPanel: null,
       });
@@ -391,6 +467,8 @@ export const useEditorStore = create<EditorStore>((set, get) => {
         collapsedTrackIds: [],
         filmstrips: {},
         waveforms: {},
+        unstoredAssetIds: [],
+        missingAssetIds: [],
         toasts: [],
         projectSummaries: upsertSummary(s.projectSummaries, nextProject),
         saveState: "saving",
@@ -398,7 +476,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       try {
         await projectRepository.save(nextProject);
         set({ saveState: "saved", lastSavedAt: Date.now() });
-      } catch { /* ignore when IDB unavailable */ }
+      } catch { set({ saveState: "error" }); }
       return nextProject.id;
     },
 
@@ -406,8 +484,18 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       const list = Array.from(files);
       const cleanName = list[0]?.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 48);
       const id = await get().createNewProject({ name: cleanName || undefined, aspectRatio });
-      if (list.length > 0) await get().addMainVideo(list);
-      return id;
+      if (list.length === 0) return id;
+      await get().addMainVideo(list);
+      // Every file failed: a project named after an unreadable file is litter.
+      // Skip if the user already moved on or started editing in it.
+      const now = get();
+      if (now.project.id !== id || now.view !== "editor") return id;
+      if (now.project.mediaAssets.length > 0 || now.past.length > 0) return id;
+      const { toasts } = now;
+      await get().deleteProject(id);
+      // Closing the project clears toasts, and these say what went wrong.
+      set({ toasts });
+      return null;
     },
 
     async openProject(id) {
@@ -424,6 +512,8 @@ export const useEditorStore = create<EditorStore>((set, get) => {
         projectSummaries: upsertSummary(s.projectSummaries, history.current),
         toasts: [],
       }));
+      const missing = get().missingAssetIds.length;
+      if (missing > 0) get().showToast(missing === 1 ? "1 file is missing from this browser. Its clips will be blank." : `${missing} files are missing from this browser. Their clips will be blank.`);
       void projectRepository.setLastProjectId?.(id)?.catch?.(() => {});
     },
 
@@ -496,6 +586,8 @@ export const useEditorStore = create<EditorStore>((set, get) => {
           selectedClipIds: [],
           filmstrips: {},
           waveforms: {},
+          unstoredAssetIds: [],
+          missingAssetIds: [],
           toasts: [],
           projectSummaries: remainingSummaries,
         });
@@ -537,6 +629,13 @@ export const useEditorStore = create<EditorStore>((set, get) => {
         toasts: [],
         projectSummaries: [summarizeProject(history.current)],
       });
+    },
+    async saveNow() {
+      if (get().view !== "editor") return;
+      set({ saveState: "saving" });
+      const { unstoredAssetIds, project } = get();
+      for (const a of project.mediaAssets) if (unstoredAssetIds.includes(a.id)) await persistAsset(a);
+      await autosaveNow();
     },
     execute(command) {
       const next = history.execute(command);
@@ -597,18 +696,26 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       const files = raw.filter((f) => /^(video|audio|image)\//.test(f.type) || /\.(mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg|jpe?g|png|webp|gif|avif)$/i.test(f.name)).sort((a, b) => a.size - b.size);
       const imported: MediaAsset[] = [];
       if (!files.length) return imported;
+      // Decoding outlives navigation. Whatever finishes after the user has
+      // opened another project must not land in that one. → INV-STORE-007
+      const projectId = history.current.id;
+      const stillHere = () => history.current.id === projectId;
       set({ importQueue: { total: files.length, done: 0, names: files.map((f) => f.name) } });
       for (const file of files) {
         const t0 = performance.now();
         assetImportStarted(file);
         try {
           const asset = await mediaLibrary.importFile(file);
+          if (!stillHere()) { mediaLibrary.remove(asset.id); break; }
           imported.push(asset);
           assetImportCompleted(asset, performance.now() - t0);
           get().execute({ label: `Import ${file.name}`, apply(draft) { draft.mediaAssets.push(asset); } });
-          void mediaLibrary.persist(asset);
+          void persistAsset(asset).then((stored) => {
+            if (!stored && stillHere()) get().showToast(`Browser storage is full. ${asset.name} works now but won't be here after a reload.`);
+          });
           if (asset.metadata.hasAudio) void previewAudio.decodeAsset(asset.id);
           void mediaLibrary.enrich(asset).then(({ filmstrip, waveform }) => {
+            if (!stillHere()) return;
             const patch: Partial<EditorStore> = {
               waveforms: { ...get().waveforms, [asset.id]: waveform },
               ...(filmstrip ? { filmstrips: { ...get().filmstrips, [asset.id]: filmstrip } } : {}),
@@ -631,6 +738,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
         }
       }
       set({ importQueue: null });
+      if (!stillHere()) return [];
       const rejected = raw.length - files.length;
       if (rejected > 0) get().showToast(rejected === 1 ? "One file was skipped — unsupported format" : `${rejected} files were skipped — unsupported format`);
       return imported;
@@ -733,20 +841,24 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     },
 
     async addMainVideo(files) {
-      const assets = (await get().importFiles(files)).filter((a) => a.type === "video");
+      const imported = await get().importFiles(files);
+      // Stills go on the lane too when there is no video among them: the empty
+      // stage accepts images, and importing one must visibly do something.
+      const videos = imported.filter((a) => a.type === "video");
+      const assets = videos.length ? videos : imported.filter((a) => a.type === "image");
       if (!assets.length) return;
       if (get().project.tracks.find((t) => t.type === "video")?.locked) { get().showToast(LOCKED_MSG); return; }
       let firstId: string | null = null;
       let firstStartUs = 0;
       get().execute({
-        label: assets.length > 1 ? `Add ${assets.length} videos` : "Add main video",
+        label: assets.length > 1 ? `Add ${assets.length} ${videos.length ? "videos" : "images"}` : videos.length ? "Add main video" : "Add image",
         apply(draft) {
           const lane = draft.tracks.find((t) => t.type === "video") ?? opAddTrack(draft, "video");
           let cursor = lane.clips.reduce((end, c) => Math.max(end, c.startUs + c.durationUs), 0);
           for (const a of assets) {
             const id = addClipToTrackById(draft, lane.id, assetClipProps(a, cursor));
             if (!firstId) { firstId = id; firstStartUs = cursor; }
-            cursor += a.metadata.durationUs;
+            cursor += assetDurationUs(a);
           }
         },
       });
@@ -761,15 +873,13 @@ export const useEditorStore = create<EditorStore>((set, get) => {
 
     removeAsset(assetId) {
       const asset = get().project.mediaAssets.find((a) => a.id === assetId);
-      const usedBy = get().project.tracks.reduce((n, t) => n + t.clips.filter((c) => c.assetId === assetId).length, 0);
-      get().execute({
-        label: "Remove asset",
-        apply(draft) {
-          draft.mediaAssets = draft.mediaAssets.filter((a) => a.id !== assetId);
-          for (const t of draft.tracks) t.clips = t.clips.filter((c) => c.assetId !== assetId);
-        },
+      if (get().project.tracks.some((t) => t.locked && t.clips.some((c) => c.assetId === assetId))) { get().showToast(LOCKED_MSG); return; }
+      const clipIds = get().project.tracks.flatMap((t) => t.clips.filter((c) => c.assetId === assetId).map((c) => c.id));
+      const usedBy = clipIds.length;
+      const removed = deleteAndCloseGaps("Remove asset", clipIds, (draft) => {
+        draft.mediaAssets = draft.mediaAssets.filter((a) => a.id !== assetId);
       });
-      get().showToast(usedBy > 0 ? `Removed ${asset?.name ?? "asset"} — ${usedBy} ${usedBy === 1 ? "clip" : "clips"} deleted` : `Removed ${asset?.name ?? "asset"}`, undoAction(get));
+      get().showToast(usedBy > 0 ? `Removed ${asset?.name ?? "asset"} — ${usedBy} ${usedBy === 1 ? "clip" : "clips"}${withCaptions(removed)} deleted` : `Removed ${asset?.name ?? "asset"}`, undoAction(get));
       releaseUnreachableAssets();
     },
 
@@ -784,10 +894,9 @@ export const useEditorStore = create<EditorStore>((set, get) => {
 
     deleteClipById(clipId) {
       if (trackOfClip(get().project, clipId)?.locked) { get().showToast(LOCKED_MSG); return; }
-      get().execute({ label: "Delete clip", apply(draft) { opDeleteClip(draft, clipId); } });
+      const removed = deleteAndCloseGaps("Delete clip", [clipId]);
       clipDeleted(1);
-      get().showToast("Clip deleted", undoAction(get));
-      set((s) => ({ selectedClipId: s.selectedClipId === clipId ? null : s.selectedClipId, selectedClipIds: s.selectedClipIds.filter((id) => id !== clipId) }));
+      get().showToast(`Clip${withCaptions(removed)} deleted`, undoAction(get));
     },
 
     deleteSelectedClips() {
@@ -795,15 +904,10 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       if (!ids.length) return;
       const deletable = ids.filter((id) => !trackOfClip(project, id)?.locked);
       if (!deletable.length) { get().showToast(LOCKED_MSG); return; }
-      const idSet = new Set(deletable);
-      get().execute({
-        label: deletable.length > 1 ? `Delete ${deletable.length} clips` : "Delete clip",
-        apply(draft) { for (const t of draft.tracks) t.clips = t.clips.filter((c) => !idSet.has(c.id)); },
-      });
-      const skipped = ids.filter((id) => !idSet.has(id));
-      clipDeleted(deletable.length, skipped.length);
-      get().showToast(deletable.length > 1 ? `${deletable.length} clips deleted` : "Clip deleted", undoAction(get));
-      set(skipped.length ? { selectedClipIds: skipped, selectedClipId: skipped[0] } : { selectedClipIds: [], selectedClipId: null });
+      const many = deletable.length > 1;
+      const removed = deleteAndCloseGaps(many ? `Delete ${deletable.length} clips` : "Delete clip", deletable);
+      clipDeleted(deletable.length, ids.length - deletable.length);
+      get().showToast(`${many ? `${deletable.length} clips` : "Clip"}${withCaptions(removed)} deleted`, undoAction(get));
     },
 
     moveClips(clipIds, deltaUs) {
@@ -823,6 +927,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     trimClip: (clipId, opts) => editClip(clipId, "Trim clip", (d) => { opTrimClip(d, clipId, opts); }),
     mergeSelectedCaptions(a, b) {
       if (!canMergeCaptions(get().project, a, b)) return;
+      if (trackOfClip(get().project, a)?.locked) { get().showToast(LOCKED_MSG); return; }
       captionsMerged();
       get().execute({ label: "Merge captions", apply(d) { opMergeCaptions(d, a, b); } });
     },
@@ -830,6 +935,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       if (!c.caption) return;
       c.caption.text = text;
       c.caption.words = reconcileCaptionWords(c.caption.words, text);
+      delete c.caption.sample;
     }, `caption-text:${clipId}`),
     updateOverlay: (clipId, patch) => editClip(clipId, "Edit overlay", (_d, c) => { if (c.overlay) Object.assign(c.overlay, patch); }, `overlay:${clipId}`),
     updateOverlayStyle: (clipId, patch) => editClip(clipId, "Style overlay", (_d, c) => { if (c.overlay) Object.assign(c.overlay.style, patch); }, `overlay-style:${clipId}`),
@@ -862,7 +968,9 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     setClipFilterIntensity: (clipId, intensity) => editClip(clipId, "Adjust filter strength", (_d, c) => { c.filterIntensity = Math.min(1, Math.max(0, intensity)); }, `filter-intensity:${clipId}`),
 
     upsertTransition(trackId, afterClipId, patch) {
-      const existing = get().project.tracks.find((tr) => tr.id === trackId)?.transitions?.find((tr) => tr.afterClipId === afterClipId);
+      const track = get().project.tracks.find((tr) => tr.id === trackId);
+      if (track?.locked) { get().showToast(LOCKED_MSG); return; }
+      const existing = track?.transitions?.find((tr) => tr.afterClipId === afterClipId);
       transitionSet(patch.type ?? existing?.type, !existing);
       get().execute({
         label: "Set transition", coalesceKey: `transition:${trackId}:${afterClipId}`,
@@ -876,10 +984,13 @@ export const useEditorStore = create<EditorStore>((set, get) => {
         },
       });
     },
-    removeTransition: (trackId, transitionId) => get().execute({
-      label: "Remove transition",
-      apply(draft) { const t = draft.tracks.find((tr) => tr.id === trackId); if (t?.transitions) t.transitions = t.transitions.filter((tr) => tr.id !== transitionId); },
-    }),
+    removeTransition(trackId, transitionId) {
+      if (get().project.tracks.find((tr) => tr.id === trackId)?.locked) { get().showToast(LOCKED_MSG); return; }
+      get().execute({
+        label: "Remove transition",
+        apply(draft) { const t = draft.tracks.find((tr) => tr.id === trackId); if (t?.transitions) t.transitions = t.transitions.filter((tr) => tr.id !== transitionId); },
+      });
+    },
 
     addTimelineTrack: (type) => get().execute({ label: "Add track", apply(d) { opAddTrack(d, type); } }),
     removeTimelineTrack(trackId) {
@@ -941,15 +1052,19 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     },
     cutSelectedClips() {
       const { project, selectedClipIds } = get();
-      const clipboard = selectedClipIds.length ? copyClips(project, selectedClipIds) : null;
+      const cuttable = selectedClipIds.filter((id) => !trackOfClip(project, id)?.locked);
+      if (selectedClipIds.length && !cuttable.length) { get().showToast(LOCKED_MSG); return; }
+      const clipboard = cuttable.length ? copyClips(project, cuttable) : null;
       if (!clipboard) return;
       set({ clipboard });
-      const idSet = new Set(selectedClipIds);
+      const idSet = new Set(cuttable);
       get().execute({
-        label: selectedClipIds.length > 1 ? `Cut ${selectedClipIds.length} clips` : "Cut clip",
+        label: cuttable.length > 1 ? `Cut ${cuttable.length} clips` : "Cut clip",
         apply(d) { for (const t of d.tracks) t.clips = t.clips.filter((c) => !idSet.has(c.id)); },
       });
-      set({ selectedClipIds: [], selectedClipId: null });
+      get().showToast(cuttable.length > 1 ? `Cut ${cuttable.length} clips` : "Cut clip", undoAction(get));
+      const kept = selectedClipIds.filter((id) => !idSet.has(id));
+      set({ selectedClipIds: kept, selectedClipId: kept.at(-1) ?? null });
     },
     pasteClips() {
       const { clipboard, playheadUs, project } = get();
@@ -989,48 +1104,121 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       get().execute({ label: keep === "left" ? "Trim to left of playhead" : "Trim to right of playhead", apply(d) { for (const id of actionable) opTrimClipToSide(d, id, playheadUs, keep); } });
     },
 
-    async generateCaptions(language = "auto") {
+    async generateCaptions(options = "auto") {
+      if (get().generatingCaptions) return;
       const { project } = get();
-      const videoTrack = project.tracks.find((t) => t.type === "video");
-      const totalUs = Math.max(projectDurationUs(project), 1);
-      if (!videoTrack?.clips.length) { get().showToast("Add a video to the timeline first."); return; }
-      set({ generatingCaptions: true });
+      const language = typeof options === "string" ? options : (options?.language ?? "auto");
+      const requestedTrackId = typeof options === "string" ? undefined : options?.trackId;
+
+      if (project.tracks.find((t) => t.type === "caption")?.locked) {
+        get().showToast(LOCKED_MSG);
+        return;
+      }
+
+      const targetId = requestedTrackId ?? defaultCaptionSourceTrackId(project);
+      const targetTrack = targetId ? project.tracks.find((t) => t.id === targetId) : undefined;
+      if (!targetTrack || (targetTrack.type !== "video" && targetTrack.type !== "audio")) {
+        get().showToast("Add a video or audio clip with sound first.");
+        return;
+      }
+      if (targetTrack.muted) {
+        get().showToast(`Unmute "${targetTrack.name}" to generate captions.`);
+        return;
+      }
+
+      const sourceClips = targetTrack.clips
+        .filter((c) => clipHasCaptionableAudio(c, project.mediaAssets))
+        .sort((a, b) => a.startUs - b.startUs);
+      if (!sourceClips.length) {
+        get().showToast(`No audible clips on "${targetTrack.name}".`);
+        return;
+      }
+
+      const job = (captionJob = new AbortController());
+      const { signal } = job;
+      // Shown where the progress is, up front: yanking the panel and selection
+      // once it finishes would interrupt whatever they moved on to.
+      set({
+        generatingCaptions: true, generatingCaptionTrackId: targetTrack.id, captionProgress: null,
+        selectedClipId: null, selectedClipIds: [], activeTool: "text", workspaceOpen: true,
+      });
+      const stillHere = () => history.current.id === project.id;
       try {
-        const first = videoTrack.clips[0];
-        let blob: Blob | undefined, fileName: string | undefined;
-        if (first?.assetId && mediaLibrary.hasFile(first.assetId)) {
-          const wav = await mediaLibrary.extractWavBlob(first.assetId, first.sourceStartUs ?? 0, first.durationUs).catch(() => null);
-          if (wav) { blob = wav.blob; fileName = wav.fileName; }
+        const clips: ClipAudio[] = [];
+        for (const src of sourceClips) {
+          const readable = src.assetId && mediaLibrary.hasFile(src.assetId);
+          const pcm = readable
+            ? await mediaLibrary.extractSpeechPcm(src.assetId!, src.sourceStartUs ?? 0, src.durationUs, signal).catch((err) => {
+                if (signal.aborted) throw err;
+                console.error("[captions] could not read a clip's audio", err);
+                return null;
+              })
+            : null;
+          signal.throwIfAborted();
+          if (!stillHere()) return;
+          clips.push({ pcm, durationUs: src.durationUs });
         }
-        const transcript = await transcriptionProvider.transcribe({ blob, fileName, durationUs: Math.min(totalUs, blob ? first.durationUs : totalUs), language });
-        set({ captionMockNotice: !blob });
-        get().execute({
-          label: "Generate captions",
-          apply(draft) {
-            const ct = draft.tracks.find((t) => t.type === "caption");
-            if (!ct) return;
-            ct.clips = [];
-            for (const seg of transcript.segments) {
-              if (!seg.text.trim()) continue;
-              addClipToTrack(draft, "caption", {
-                id: seg.id.startsWith("seg-") ? seg.id : uid("clip-"),
-                startUs: seg.startUs,
-                durationUs: Math.max(200_000, seg.endUs - seg.startUs),
-                caption: { text: seg.text, words: (seg.words ?? []).map((w) => ({ text: w.text, startUs: Math.max(0, w.startUs - seg.startUs), endUs: Math.max(0, w.endUs - seg.startUs) })) },
-              });
-            }
+        const unreadable = clips.filter((c) => !c.pcm).length;
+        if (unreadable === clips.length) { get().showToast(`Couldn't read the audio on "${targetTrack.name}".`); return; }
+
+        const transcripts = await transcriptionProvider.transcribe(clips, {
+          language: language === "auto" ? undefined : language,
+          signal,
+          onProgress(progress) {
+            if (!stillHere()) { job.abort(); return; }
+            const { captionProgress: shown } = get();
+            const ratio = Math.floor(progress.ratio * 100) / 100;
+            // Downloads report every few KB; the bar only moves by whole percents.
+            if (shown?.phase !== progress.phase || shown.ratio !== ratio) set({ captionProgress: { phase: progress.phase, ratio } });
           },
         });
-        set({ selectedClipId: null, selectedClipIds: [], activeTool: "text", workspaceOpen: true });
+        if (signal.aborted || !stillHere()) return;
+
+        const now = get().project;
+        const track = now.tracks.find((t) => t.id === targetTrack.id);
+        if (!track) { get().showToast(`"${targetTrack.name}" was removed, so its captions were not added.`); return; }
+        const captionLane = now.tracks.find((t) => t.type === "caption");
+        if (captionLane?.locked) { get().showToast(LOCKED_MSG); return; }
+        const captions = placeTranscripts(track, targetTrack, sourceClips, transcripts);
+        // Nothing heard is not a reason to wipe the captions already there.
+        if (!captions.length) { get().showToast(`No speech found on "${targetTrack.name}".`); return; }
+
+        const replaced = captionLane?.clips ?? [];
+        get().execute({
+          label: `Generate captions from ${targetTrack.name}`,
+          apply(draft) {
+            const ct = draft.tracks.find((t) => t.type === "caption");
+            if (ct) ct.clips = [];
+            for (const clip of captions) addClipToTrack(draft, "caption", { ...clip, id: uid("cap-") });
+            draft.captionSourceTrackId = targetTrack.id;
+          },
+        });
+        const gone = new Set(replaced.map((c) => c.id));
+        set((st) => {
+          const selectedClipIds = st.selectedClipIds.filter((id) => !gone.has(id));
+          return { selectedClipIds, selectedClipId: st.selectedClipId && gone.has(st.selectedClipId) ? (selectedClipIds[0] ?? null) : st.selectedClipId };
+        });
+        // Replacing captions discards any hand-made corrections. → INV-HIST-005
+        const count = replaced.length || captions.length;
+        const skipped = unreadable ? ` ${unreadable} ${unreadable === 1 ? "clip" : "clips"} couldn't be read.` : "";
+        get().showToast(`${count} ${count === 1 ? "caption" : "captions"} ${replaced.length ? "replaced" : "added"}${skipped && "."}${skipped}`, undoAction(get));
       } catch (err) {
+        if (signal.aborted) return;
         console.error("[captions] generation failed", err);
-        get().showToast("Caption generation failed. Please try again.");
+        const noModel = err instanceof TranscriptionError && err.code === "model-unavailable";
+        get().showToast(
+          noModel
+            ? "Couldn't download the speech model. Check your connection and try again."
+            : "Caption generation failed. Please try again.",
+        );
       } finally {
-        set({ generatingCaptions: false });
+        if (captionJob === job) captionJob = null;
+        set({ generatingCaptions: false, generatingCaptionTrackId: null, captionProgress: null });
       }
     },
+    cancelCaptions: () => captionJob?.abort(),
     setCaptionStyle: (styleId) => get().execute({ label: "Change caption style", apply(d) { if (d.captionStyles.some((s) => s.id === styleId)) d.captionStyleId = styleId; } }),
-    updateCaptionStyle: (patch) => get().execute({ label: "Customize caption style", apply(d) { const s = d.captionStyles.find((x) => x.id === d.captionStyleId); if (s) Object.assign(s, patch); } }),
+    updateCaptionStyle: (patch) => get().execute({ label: "Customize caption style", coalesceKey: `caption-style:${Object.keys(patch).sort().join()}`, apply(d) { const s = d.captionStyles.find((x) => x.id === d.captionStyleId); if (s) Object.assign(s, patch); } }),
 
     addHook: (text) => addOverlay("hook", text),
     addCta: (text) => addOverlay("cta", text),
@@ -1043,14 +1231,17 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       try { return await contentProvider.generateCTAs({ goal: goal as never, customGoal, transcript: transcriptOf(get().project), count: 4 }); }
       catch (err) { console.error("[cta] failed", err); get().showToast("CTA generation failed."); return []; }
     },
-    setAspectRatio: (aspect) => get().execute({
-      label: "Change aspect ratio",
-      apply(d) {
-        d.aspectRatio = aspect;
-        const next = makeCanvas(aspect, d.canvas.fps);
-        d.canvas = { ...next, backgroundColor: d.canvas.backgroundColor || next.backgroundColor };
-      },
-    }),
+    setAspectRatio(aspect) {
+      if (get().project.aspectRatio === aspect) return;
+      get().execute({
+        label: "Change aspect ratio",
+        apply(d) {
+          d.aspectRatio = aspect;
+          const next = makeCanvas(aspect, d.canvas.fps);
+          d.canvas = { ...next, backgroundColor: d.canvas.backgroundColor || next.backgroundColor };
+        },
+      });
+    },
     setCanvasBackground: (color) => get().execute({
       label: "Change canvas background",
       coalesceKey: "canvas-bg",
@@ -1065,7 +1256,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
 });
 
 async function hydrateFromSaved(saved: EditorProject, set: (partial: Partial<EditorStore>) => void): Promise<void> {
-  const { assets, filmstrips, waveforms } = await mediaLibrary.restoreAssets(saved.mediaAssets);
+  const { assets, missingIds = [], filmstrips, waveforms } = await mediaLibrary.restoreAssets(saved.mediaAssets);
   const firstThumb = saved.thumbnail ?? Object.values(filmstrips).find((s) => s.length > 0)?.[0];
   const restored = { ...saved, mediaAssets: assets, ...(firstThumb ? { thumbnail: firstThumb } : {}) };
   for (const t of restored.tracks) {
@@ -1077,9 +1268,29 @@ async function hydrateFromSaved(saved: EditorProject, set: (partial: Partial<Edi
     }
   }
   history.reset(restored);
-  set({ project: history.current, past: [], future: [], filmstrips, waveforms, playheadUs: 0, selectedClipId: null, selectedClipIds: [] });
-  for (const a of assets) if (a.metadata.hasAudio) void previewAudio.decodeAsset(a.id);
+  set({ project: history.current, past: [], future: [], filmstrips, waveforms, missingAssetIds: missingIds, unstoredAssetIds: [], playheadUs: 0, selectedClipId: null, selectedClipIds: [] });
+  for (const a of assets) if (a.metadata.hasAudio && !missingIds.includes(a.id)) void previewAudio.decodeAsset(a.id);
 }
+
+/**
+ * Keep what is audible in step with edits made while playing.
+ *
+ * Sources are scheduled ahead when playback starts, so muting a lane, dragging
+ * a volume slider or deleting a clip changed nothing you could hear until the
+ * next pause. Debounced: a slider drag is many edits, and rescheduling on each
+ * one would stutter. → INV-AUDIO-004
+ */
+let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+useEditorStore.subscribe((state, prev) => {
+  if (!state.isPlaying || state.project === prev.project || state.project.id !== prev.project.id) return;
+  if (JSON.stringify(collectAudioEvents(state.project)) === JSON.stringify(collectAudioEvents(prev.project))) return;
+  if (resyncTimer) clearTimeout(resyncTimer);
+  resyncTimer = setTimeout(() => {
+    resyncTimer = null;
+    const now = useEditorStore.getState();
+    if (now.isPlaying) previewAudio.sync(now.project, now.playheadUs);
+  }, 60);
+});
 
 function transcriptOf(project: EditorProject): string | undefined {
   const texts = (project.tracks.find((t) => t.type === "caption")?.clips ?? []).map((c) => c.caption?.text ?? "").filter(Boolean);

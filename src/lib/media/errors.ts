@@ -10,7 +10,7 @@ export type MediaErrorCode =
 
 const FRIENDLY_MESSAGES: Record<MediaErrorCode, string> = {
   UNSUPPORTED_CONTAINER:
-    "This file format isn't supported. Please use MP4 or WebM.",
+    "This file can't be read. It may be damaged, or not a supported format (MP4, MOV, WebM).",
   UNSUPPORTED_VIDEO_CODEC:
     "Your browser can't decode this video codec. Try an H.264 or VP9 file.",
   UNSUPPORTED_AUDIO_CODEC:
